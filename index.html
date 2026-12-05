@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ZIM書庫</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<meta name="theme-color" content="#1f4e79">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="ZIM書庫">
+<style>
+/* VOICE: 静かな書庫。道具として素直に、余白は広く。
+   IDEA: 図書館の書架ラベルと分類カード。フォルダは見出しタブ、本は背表紙の色帯。
+   PICTURE: 本棚の一覧そのもの（開いて使える状態で表示）。
+   COLOUR and TYPE: 白い紙と墨、藍の帯、朱は「続きから」だけ。見出しは明朝、本文はシステムのゴシック。
+   LAYOUT: 上に書名と現在地、下に一覧、追加ボタンは親指の届く下端。 */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121417);--ink:light-dark(#1a1c1e,#e8e9ea);--sub:light-dark(#5d6368,#a3a9ae);
+--line:light-dark(#e4e6e8,#2a2e33);--card:light-dark(#f4f5f6,#1b1e22);--ai:light-dark(#1f4e79,#7fb0dc);--aiF:light-dark(#1f4e79,#2b5f8e);--shu:light-dark(#c8361f,#ff7a5c)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 system-ui,-apple-system,"Hiragino Sans","Noto Sans JP",sans-serif;overflow-x:clip;-webkit-tap-highlight-color:transparent}
+button,input{font:inherit;color:inherit}
+svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.hide{display:none!important}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+ <symbol id="i-shelf" viewBox="0 0 24 24"><path d="M4 4v16M9 4v16M14 6l4 14M3 20h18"/></symbol>
+ <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+ <symbol id="i-home" viewBox="0 0 24 24"><path d="M4 11l8-7 8 7v9h-5v-6H9v6H4z"/></symbol>
+ <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="12" cy="12" r="1.3" fill="currentColor"/><circle cx="19" cy="12" r="1.3" fill="currentColor"/></symbol>
+ <symbol id="i-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/></symbol>
+ <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+ <symbol id="i-fplus" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 10v6M9 13h6"/></symbol>
+ <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+ <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M5 11h14M5 16h9"/></symbol>
+</svg>
+
+<!-- ===== 本棚 ===== -->
+<style>
+#lib{max-width:760px;margin:0 auto;padding:0 0 120px}
+.head{padding:max(22px,calc(env(safe-area-inset-top) + 12px)) max(4vw,16px) 10px;display:flex;align-items:flex-end;gap:12px}
+.head h1{margin:0;font:700 32px/1.05 "Hiragino Mincho ProN","Noto Serif JP","Yu Mincho",serif;letter-spacing:.04em}
+.head .use{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
+.crumb{display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center;padding:0 max(4vw,16px);font-size:15px;color:var(--sub);min-height:28px}
+.crumb button{border:0;background:none;padding:4px 2px;color:var(--ai);cursor:pointer}
+.crumb b{color:var(--ink);font-weight:600}
+.find{margin:10px max(4vw,16px) 6px;display:flex;align-items:center;gap:8px;background:var(--card);border-radius:12px;padding:0 12px;border:1px solid transparent}
+.find:focus-within{border-color:var(--ai)}
+.find input{flex:1;border:0;background:none;height:44px;font-size:16px;outline:none}
+.list{list-style:none;margin:6px 0 0;padding:0}
+.row{display:flex;align-items:center;gap:12px;padding:10px max(4vw,16px);border-bottom:1px solid var(--line);cursor:pointer;min-height:68px}
+.row:active{background:var(--card)}
+.ic{width:44px;height:52px;border-radius:4px;flex:none;display:grid;place-items:center;overflow:hidden;position:relative}
+.ic img{width:32px;height:32px;image-rendering:auto}
+.ic.book{background:var(--card);border-left:6px solid var(--band,#1f4e79)}
+.ic.book .ch{font:700 18px "Hiragino Mincho ProN","Noto Serif JP",serif;color:var(--band)}
+.ic.fold{background:none;color:var(--ai)}
+.ic.fold svg{width:40px;height:40px;stroke-width:1.5}
+.ic.fold svg path{fill:color-mix(in srgb,var(--ai) 14%,transparent)}
+.meta{flex:1}
+.nm{font-weight:600;line-height:1.35;overflow-wrap:anywhere}
+.sb{font-size:13px;color:var(--sub);display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
+.tag{color:var(--shu);font-weight:600}
+.more{width:44px;height:44px;border:0;background:none;border-radius:50%;display:grid;place-items:center;color:var(--sub);cursor:pointer;flex:none}
+.more:focus-visible,.btn:focus-visible,.tb button:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+.empty{padding:48px max(4vw,16px);text-align:center;color:var(--sub)}
+.empty strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
+.dock{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 30%)}
+.btn{display:inline-flex;align-items:center;gap:8px;height:48px;padding:0 18px;border-radius:24px;border:1px solid var(--line);background:var(--bg);cursor:pointer;font-weight:600;white-space:nowrap}
+.btn.pri{background:var(--aiF);border-color:var(--aiF);color:#fff}
+.note{margin:14px max(4vw,16px);font-size:13px;color:var(--sub)}
+</style>
+<main id="lib">
+  <div class="head"><h1>書庫</h1><span class="use" id="use"></span></div>
+  <nav class="crumb" id="crumb"></nav>
+  <label class="find"><svg class="i"><use href="#i-search"/></svg><input id="q" type="search" placeholder="すべてのフォルダから本を探す" autocomplete="off"></label>
+  <ul class="list" id="list"></ul>
+  <p class="note" id="note"></p>
+</main>
+<div class="dock" id="dock">
+  <button class="btn" id="newFolder"><svg class="i"><use href="#i-fplus"/></svg>フォルダ</button>
+  <button class="btn pri" id="addZim"><svg class="i"><use href="#i-plus"/></svg>ZIMを追加</button>
+  <input type="file" id="file" multiple class="hide">
+</div>
+
+<!-- ===== 読書画面 ===== -->
+<style>
+#reader{position:fixed;inset:0;display:flex;flex-direction:column;background:var(--bg);z-index:5}
+.tb{display:flex;align-items:center;gap:2px;padding:2px 4px;padding-top:max(2px,env(safe-area-inset-top));border-bottom:1px solid var(--line);background:var(--bg)}
+.tb button{width:44px;height:44px;border:0;background:none;border-radius:10px;display:grid;place-items:center;cursor:pointer}
+.tb button:disabled{opacity:.3}
+.tb .tt{flex:1;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
+#frame{flex:1;width:100%;border:0;background:#fff}
+.load{position:absolute;left:0;right:0;top:calc(48px + env(safe-area-inset-top));height:2px;background:var(--ai);transform-origin:left;animation:ld 1s ease-in-out infinite}
+@keyframes ld{0%{transform:scaleX(0)}100%{transform:scaleX(1);opacity:.2}}
+</style>
+<section id="reader" class="hide">
+  <div class="tb">
+    <button id="rBack" aria-label="戻る"><svg class="i"><use href="#i-back"/></svg></button>
+    <button id="rShelf" aria-label="本棚へ"><svg class="i"><use href="#i-shelf"/></svg></button>
+    <div class="tt" id="rTitle"></div>
+    <button id="rHome" aria-label="表紙へ"><svg class="i"><use href="#i-home"/></svg></button>
+    <button id="rFind" aria-label="タイトル検索"><svg class="i"><use href="#i-search"/></svg></button>
+  </div>
+  <div class="load hide" id="load"></div>
+  <iframe id="frame" title="本文"></iframe>
+</section>
+
+<!-- ===== シート（メニュー・入力・移動先） ===== -->
+<style>
+#veil{position:fixed;inset:0;background:rgb(0 0 0/.38);z-index:20;display:flex;align-items:flex-end;justify-content:center}
+.sheet{width:min(560px,100%);max-height:86vh;overflow:auto;background:var(--bg);border-radius:18px 18px 0 0;padding:8px 0 calc(14px + env(safe-area-inset-bottom));animation:up .18s ease-out}
+@keyframes up{from{transform:translateY(30px);opacity:0}}
+.sheet h2{font-size:17px;margin:10px 20px 6px;overflow-wrap:anywhere}
+.sheet p{margin:4px 20px 10px;color:var(--sub);font-size:14px}
+.opt{display:flex;align-items:center;gap:12px;width:100%;min-height:52px;padding:0 20px;border:0;background:none;text-align:left;cursor:pointer;font-size:16px}
+.opt:active,.opt:focus-visible{background:var(--card);outline:none}
+.opt.danger{color:var(--shu)}
+.opt[disabled]{opacity:.35}
+.field{display:block;width:calc(100% - 40px);margin:6px 20px 12px;height:48px;border-radius:10px;border:1px solid var(--line);background:var(--card);padding:0 12px;font-size:16px}
+.field:focus{outline:2px solid var(--ai);border-color:transparent}
+.acts{display:flex;gap:10px;justify-content:flex-end;padding:4px 20px}
+.res{list-style:none;margin:0;padding:0}
+.res .opt{min-height:48px}
+.lvl{display:inline-block}
+</style>
+<div id="veil" class="hide"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
+
+<script src="lib/fzstd.js"></script>
+<script src="zim.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,357 @@
+{
+'use strict';
+const $ = id => document.getElementById(id);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const ico = n => `<svg class="i"><use href="#i-${n}"/></svg>`;
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const jaSort = (a, b) => a.localeCompare(b, 'ja', { numeric: true });
+const fmtSize = n => n > 1e9 ? (n / 1e9).toFixed(1) + ' GB' : n > 1e6 ? (n / 1e6).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1e3)) + ' KB';
+const fmtDate = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()}`; };
+
+/* ---------- 保存（IndexedDB） ---------- */
+let db = null;
+const memFiles = new Map();            // 保存できなかった本（この画面を開いている間だけ）
+let memMeta = { folders: [], books: [] };
+function openDB() {
+  return new Promise(res => {
+    try {
+      const r = indexedDB.open('zim-shoko', 1);
+      r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('folders', { keyPath: 'id' }); d.createObjectStore('books', { keyPath: 'id' }); d.createObjectStore('files'); };
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null);
+    } catch (e) { res(null); }
+  });
+}
+const tx = (store, mode, fn) => new Promise((res, rej) => {
+  const t = db.transaction(store, mode), s = t.objectStore(store), r = fn(s);
+  t.oncomplete = () => res(r && r.result); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error || new Error('abort'));
+});
+const dbAll = s => db ? tx(s, 'readonly', st => st.getAll()) : Promise.resolve(memMeta[s].slice());
+const dbPut = (s, v, k) => db ? tx(s, 'readwrite', st => k === undefined ? st.put(v) : st.put(v, k)) : Promise.resolve(s !== 'files' && (memMeta[s] = memMeta[s].filter(x => x.id !== v.id).concat(v)));
+const dbDel = (s, k) => db ? tx(s, 'readwrite', st => st.delete(k)) : Promise.resolve(s !== 'files' && (memMeta[s] = memMeta[s].filter(x => x.id !== k)));
+const dbGet = (s, k) => db ? tx(s, 'readonly', st => st.get(k)) : Promise.resolve(undefined);
+
+/* ---------- 状態 ---------- */
+const S = { folders: [], books: [], cur: null };
+const folderOf = id => S.folders.find(f => f.id === id);
+const pathOf = id => { const p = []; let f = folderOf(id); while (f) { p.unshift(f); f = folderOf(f.parent); } return p; };
+const bandColor = s => { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) >>> 0; return `hsl(${h % 360} 45% 42%)`; };
+try { const c = localStorage.getItem('shoko-cur'); if (c) S.cur = c; } catch (e) {}
+
+async function load() {
+  [S.folders, S.books] = await Promise.all([dbAll('folders'), dbAll('books')]);
+  if (S.cur && !folderOf(S.cur)) S.cur = null;
+  render();
+}
+function setCur(id) { S.cur = id; try { localStorage.setItem('shoko-cur', id || ''); } catch (e) {} $('q').value = ''; render(); scrollTo(0, 0); }
+
+/* ---------- 本棚の描画 ---------- */
+function countIn(fid) {
+  const sub = S.folders.filter(f => f.parent === fid);
+  return S.books.filter(b => b.folder === fid).length + sub.reduce((n, f) => n + countIn(f.id), 0);
+}
+function bookRow(b, showPath) {
+  const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
+  const where = showPath ? `<span>${esc(['本棚', ...pathOf(b.folder).map(f => f.name)].join(' › '))}</span>` : '';
+  const last = b.last ? `<span class="tag">続きから</span><span>${fmtDate(b.lastAt)}</span>` : '';
+  return `<li class="row" data-b="${esc(b.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+    <div class="meta"><div class="nm">${esc(b.title)}</div><div class="sb">${last}<span>${fmtSize(b.size)}</span>${b.temp ? '<span class="tag">未保存</span>' : ''}${where}</div></div>
+    <button class="more" data-mb="${esc(b.id)}" aria-label="${esc(b.title)}の操作">${ico('more')}</button></li>`;
+}
+function render() {
+  const q = $('q').value.trim().toLowerCase();
+  const crumb = [{ id: null, name: '本棚' }, ...pathOf(S.cur)];
+  $('crumb').innerHTML = q ? `<b>「${esc($('q').value.trim())}」の検索結果</b>` :
+    crumb.map((c, i) => i === crumb.length - 1 ? `<b>${esc(c.name)}</b>` : `<button data-go="${esc(c.id || '')}">${esc(c.name)}</button><span aria-hidden="true">›</span>`).join('');
+  let html = '';
+  if (q) {
+    const hits = S.books.filter(b => (b.title + ' ' + b.name).toLowerCase().includes(q)).sort((a, b) => jaSort(a.title, b.title));
+    const fh = S.folders.filter(f => f.name.toLowerCase().includes(q));
+    html = fh.map(f => folderRow(f, true)).join('') + hits.map(b => bookRow(b, true)).join('');
+    if (!html) html = `<li class="empty">見つかりませんでした。</li>`;
+  } else {
+    const fs = S.folders.filter(f => (f.parent || null) === S.cur).sort((a, b) => jaSort(a.name, b.name));
+    const bs = S.books.filter(b => (b.folder || null) === S.cur).sort((a, b) => jaSort(a.title, b.title));
+    html = fs.map(f => folderRow(f)).join('') + bs.map(b => bookRow(b)).join('');
+    if (!html) html = S.cur ? `<li class="empty"><strong>空のフォルダです</strong>下の「ZIMを追加」でこのフォルダに本を入れるか、ほかの本を「移動」で入れられます。</li>`
+      : `<li class="empty"><strong>まだ本がありません</strong>「ZIMを追加」でスマホの中の .zim ファイルを選ぶと、この本棚に保存されます。フォルダを作って分類もできます。</li>`;
+  }
+  $('list').innerHTML = html;
+}
+function folderRow(f, showPath) {
+  const n = countIn(f.id), subs = S.folders.filter(x => x.parent === f.id).length;
+  const where = showPath ? `<span>${esc(['本棚', ...pathOf(f.parent).map(x => x.name)].join(' › '))}</span>` : '';
+  return `<li class="row" data-f="${esc(f.id)}"><div class="ic fold">${ico('folder')}</div>
+    <div class="meta"><div class="nm">${esc(f.name)}</div><div class="sb"><span>${n}冊</span>${subs ? `<span>フォルダ${subs}</span>` : ''}${where}</div></div>
+    <button class="more" data-mf="${esc(f.id)}" aria-label="${esc(f.name)}の操作">${ico('more')}</button></li>`;
+}
+async function showUsage() {
+  try { const e = await navigator.storage.estimate(); $('use').textContent = `使用 ${fmtSize(e.usage || 0)}`; } catch (e) {}
+  $('note').textContent = db ? '' : 'この画面では本を保存できないため、閉じると本棚が空に戻ります。';
+}
+
+/* ---------- シート ---------- */
+let sheetDone = null;
+function sheet(html, onOpen) {
+  $('sheet').innerHTML = html; $('veil').classList.remove('hide');
+  return new Promise(res => { sheetDone = v => { $('veil').classList.add('hide'); sheetDone = null; res(v); }; if (onOpen) onOpen($('sheet')); });
+}
+$('veil').addEventListener('click', e => { if (e.target === $('veil') && sheetDone) sheetDone(null); });
+$('sheet').addEventListener('click', e => { const o = e.target.closest('[data-v]'); if (o && !o.disabled && sheetDone) sheetDone(o.dataset.v); });
+addEventListener('keydown', e => { if (e.key === 'Escape' && sheetDone) sheetDone(null); });
+function ask(title, value, okLabel) {
+  return sheet(`<h2>${esc(title)}</h2><input class="field" id="ask" value="${esc(value || '')}" autocomplete="off">
+    <div class="acts"><button class="btn" data-v="">やめる</button><button class="btn pri" id="askOk">${esc(okLabel || '決定')}</button></div>`, s => {
+    const i = s.querySelector('#ask'), ok = () => sheetDone && sheetDone('=' + i.value.trim());
+    s.querySelector('#askOk').onclick = ok; i.onkeydown = e => { if (e.key === 'Enter') ok(); };
+    setTimeout(() => { i.focus(); i.select(); }, 60);
+  }).then(v => v && v.length > 1 ? v.slice(1) : null);
+}
+const confirmSheet = (title, text, label) => sheet(`<h2>${esc(title)}</h2><p>${esc(text)}</p>
+  <div class="acts"><button class="btn" data-v="">やめる</button><button class="btn pri" data-v="ok" style="background:var(--shu);border-color:var(--shu)">${esc(label)}</button></div>`).then(v => v === 'ok');
+function toast(msg) { return sheet(`<h2>${esc(msg)}</h2><div class="acts"><button class="btn pri" data-v="ok">OK</button></div>`); }
+
+function pickFolder(title, exclude) {   // exclude: フォルダid（自分と子孫は選べない）
+  const bad = new Set();
+  if (exclude) { const walk = id => { bad.add(id); S.folders.filter(f => f.parent === id).forEach(f => walk(f.id)); }; walk(exclude); }
+  const rows = [];
+  const walk = (pid, d) => S.folders.filter(f => (f.parent || null) === pid).sort((a, b) => jaSort(a.name, b.name)).forEach(f => {
+    rows.push(`<button class="opt" data-v="f:${esc(f.id)}" ${bad.has(f.id) ? 'disabled' : ''} style="padding-left:${20 + d * 22}px">${ico('folder')}${esc(f.name)}</button>`); walk(f.id, d + 1);
+  });
+  walk(null, 1);
+  return sheet(`<h2>${esc(title)}</h2><button class="opt" data-v="root">${ico('shelf')}本棚（いちばん上）</button>${rows.join('')}
+    <button class="opt" data-v="new">${ico('fplus')}新しいフォルダを作って移動</button>`).then(async v => {
+    if (!v) return undefined;
+    if (v === 'root') return null;
+    if (v === 'new') { const n = await ask('新しいフォルダの名前', '', '作成'); if (!n) return undefined; const f = { id: uid(), name: n, parent: S.cur }; await dbPut('folders', f); S.folders.push(f); return f.id; }
+    return v.slice(2);
+  });
+}
+
+/* ---------- 本棚の操作 ---------- */
+$('crumb').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) setCur(b.dataset.go || null); });
+$('q').addEventListener('input', render);
+$('list').addEventListener('click', e => {
+  const mb = e.target.closest('[data-mb]'), mf = e.target.closest('[data-mf]');
+  if (mb) return bookMenu(mb.dataset.mb);
+  if (mf) return folderMenu(mf.dataset.mf);
+  const r = e.target.closest('.row');
+  if (r && r.dataset.f) setCur(r.dataset.f);
+  else if (r && r.dataset.b) openBook(r.dataset.b);
+});
+$('newFolder').onclick = async () => {
+  const n = await ask(S.cur ? `「${folderOf(S.cur).name}」の中に作るフォルダの名前` : '新しいフォルダの名前', '', '作成');
+  if (!n) return;
+  const f = { id: uid(), name: n, parent: S.cur }; await dbPut('folders', f); S.folders.push(f); render();
+};
+async function bookMenu(id) {
+  const b = S.books.find(x => x.id === id);
+  const v = await sheet(`<h2>${esc(b.title)}</h2><p>${esc(b.name)}・${fmtSize(b.size)}</p>
+    ${b.last ? `<button class="opt" data-v="cont">${ico('text')}続きから読む</button>` : ''}
+    <button class="opt" data-v="top">${ico('home')}表紙から開く</button>
+    <button class="opt" data-v="ren">${ico('text')}名前を変える</button>
+    <button class="opt" data-v="mv">${ico('folder')}フォルダへ移動</button>
+    <button class="opt danger" data-v="del">${ico('x')}本棚から削除</button>`);
+  if (v === 'cont') openBook(id);
+  if (v === 'top') openBook(id, true);
+  if (v === 'ren') { const n = await ask('本の名前', b.title, '変更'); if (n) { b.title = n; await dbPut('books', b); render(); } }
+  if (v === 'mv') { const t = await pickFolder(`「${b.title}」の移動先`); if (t !== undefined) { b.folder = t; await dbPut('books', b); render(); } }
+  if (v === 'del' && await confirmSheet('本を削除しますか？', `「${b.title}」をこのアプリの本棚から消します。スマホの中の元のファイルは残ります。`, '削除')) {
+    await dbDel('books', id); await dbDel('files', id).catch(() => {}); memFiles.delete(id); S.books = S.books.filter(x => x.id !== id); render(); showUsage();
+  }
+}
+async function folderMenu(id) {
+  const f = folderOf(id);
+  const v = await sheet(`<h2>${esc(f.name)}</h2><p>${countIn(id)}冊</p>
+    <button class="opt" data-v="ren">${ico('text')}名前を変える</button>
+    <button class="opt" data-v="mv">${ico('folder')}別のフォルダへ移動</button>
+    <button class="opt danger" data-v="del">${ico('x')}フォルダを削除</button>`);
+  if (v === 'ren') { const n = await ask('フォルダの名前', f.name, '変更'); if (n) { f.name = n; await dbPut('folders', f); render(); } }
+  if (v === 'mv') { const t = await pickFolder(`「${f.name}」の移動先`, id); if (t !== undefined) { f.parent = t; await dbPut('folders', f); render(); } }
+  if (v === 'del' && await confirmSheet('フォルダを削除しますか？', `「${f.name}」を消します。中の本とフォルダは消さずに、ひとつ上（${f.parent ? folderOf(f.parent).name : '本棚'}）へ移します。`, '削除')) {
+    for (const b of S.books.filter(b => b.folder === id)) { b.folder = f.parent || null; await dbPut('books', b); }
+    for (const c of S.folders.filter(c => c.parent === id)) { c.parent = f.parent || null; await dbPut('folders', c); }
+    await dbDel('folders', id); S.folders = S.folders.filter(x => x.id !== id); render();
+  }
+}
+
+/* ---------- ZIMの追加 ---------- */
+$('addZim').onclick = () => $('file').click();
+const toDataURL = (bytes, type) => new Promise(r => { const fr = new FileReader(); fr.onload = () => r(fr.result); fr.onerror = () => r(''); fr.readAsDataURL(new Blob([bytes], { type })); });
+$('file').onchange = async e => {
+  const files = [...e.target.files]; e.target.value = '';
+  if (!files.length) return;
+  try { navigator.storage && navigator.storage.persist && navigator.storage.persist(); } catch (err) {}
+  const fails = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    sheet(`<h2>追加しています（${i + 1}/${files.length}）</h2><p>${esc(f.name)}・${fmtSize(f.size)}<br>大きなファイルは保存に時間がかかります。</p>`);
+    try {
+      const z = await Zim.open(f);
+      const title = (await z.metaText('Title')) || f.name.replace(/\.zim$/i, '');
+      let icon = '', ill = await z.meta('Illustration_48x48@1').catch(() => null);
+      if (!ill) for (const p of ['-/favicon', 'I/favicon.png']) { const e2 = await z.get(p).catch(() => null); if (e2 && /image/.test(e2.mime)) { ill = await z.data(e2); break; } }
+      if (ill) icon = await toDataURL(ill, 'image/png');
+      const b = { id: uid(), name: f.name, title, size: f.size, folder: S.cur, added: Date.now(), icon, last: null, lastAt: 0 };
+      try { await dbPut('files', f, b.id); } catch (err) { b.temp = true; memFiles.set(b.id, f); }
+      if (!db) { b.temp = true; memFiles.set(b.id, f); }
+      await dbPut('books', b); S.books.push(b);
+    } catch (err) { fails.push(`${f.name}：${err.message || err}`); }
+  }
+  if (sheetDone) sheetDone(null);
+  render(); showUsage();
+  if (fails.length) toast('追加できなかったファイルがあります：' + fails.join(' / '));
+  else if (S.books.some(b => b.temp && memFiles.has(b.id))) toast('容量が足りないなどの理由で保存できなかった本があります。「未保存」の本は、この画面を閉じるまで読めます。');
+};
+
+/* ---------- 読書画面 ---------- */
+const R = { book: null, zim: null, urls: new Map(), hist: [], cur: null, token: 0 };
+const frame = $('frame');
+const ZB = 'https://zim.invalid/';
+const encPath = p => p.split('/').map(encodeURIComponent).join('/');
+function resolveRef(ref, base) {
+  let u; try { u = new URL(ref, ZB + encPath(base)); } catch (e) { return null; }
+  if (u.origin !== new URL(ZB).origin) return { ext: u.href };
+  let p; try { p = decodeURIComponent(u.pathname.slice(1)); } catch (e) { p = u.pathname.slice(1); }
+  return { path: p, hash: u.hash ? decodeURIComponent(u.hash.slice(1)) : '' };
+}
+async function resURL(path) {
+  if (R.urls.has(path)) return R.urls.get(path);
+  const p = (async () => {
+    const e = await R.zim.get(path); if (!e) return '';
+    let d = await R.zim.data(e), mime = e.mime;
+    if (/css/.test(mime)) d = new TextEncoder().encode(await fixCSS(new TextDecoder().decode(d), e.path));
+    return URL.createObjectURL(new Blob([d], { type: mime }));
+  })().catch(() => '');
+  R.urls.set(path, p); return p;
+}
+async function fixCSS(css, base) {
+  const refs = [...css.matchAll(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g)];
+  const map = new Map();
+  await Promise.all(refs.map(async m => { const r = resolveRef(m[2], base); if (r && r.path && !/^data:/.test(m[2])) map.set(m[2], await resURL(r.path)); }));
+  return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (all, q, u) => map.get(u) ? `url("${map.get(u)}")` : all);
+}
+async function openBook(id, fromTop) {
+  const b = S.books.find(x => x.id === id);
+  let blob = memFiles.get(id) || await dbGet('files', id).catch(() => null);
+  if (!blob) return toast('この本のデータが見つかりません。もう一度「ZIMを追加」してください。');
+  try { R.zim = await Zim.open(blob); } catch (e) { return toast('開けませんでした：' + e.message); }
+  R.book = b; R.hist = []; R.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u))); R.urls.clear();
+  $('rTitle').textContent = b.title;
+  $('reader').classList.remove('hide'); document.body.style.overflow = 'hidden';
+  let start = null;
+  if (!fromTop && b.last) start = b.last;
+  if (!start) { const m = await R.zim.main(); start = m ? m.path : null; }
+  if (!start) return toast('表紙のページが見つかりませんでした。');
+  go(start, '', false);
+}
+function closeBook() {
+  $('reader').classList.add('hide'); document.body.style.overflow = '';
+  frame.srcdoc = '<!DOCTYPE html><title></title>'; R.zim = null; render();
+}
+async function go(path, hash, push) {
+  const tok = ++R.token;
+  $('load').classList.remove('hide');
+  try {
+    const e = await R.zim.get(path);
+    if (!e) { $('load').classList.add('hide'); return toast('ページが見つかりません：' + path); }
+    if (!/html/.test(e.mime)) { $('load').classList.add('hide'); return toast('この種類のファイルは表示できません（' + e.mime + '）'); }
+    const html = await R.zim.text(e);
+    const doc = await buildDoc(html, e.path, hash);
+    if (tok !== R.token) return;
+    if (push === true && R.cur) { let y = 0; try { y = frame.contentWindow.scrollY; } catch (er) {} R.hist.push({ ...R.cur, y }); }
+    R.cur = { path: e.path, hash };
+    R.pendingY = push === 'back' ? R.backY : null;
+    frame.srcdoc = doc;
+    $('rBack').disabled = !R.hist.length;
+    R.book.last = e.path; R.book.lastAt = Date.now(); dbPut('books', R.book).catch(() => {});
+  } catch (err) { $('load').classList.add('hide'); toast('表示できませんでした：' + (err.message || err)); }
+}
+async function buildDoc(html, base, hash) {
+  const d = new DOMParser().parseFromString(html, 'text/html');
+  d.querySelectorAll('base,meta[http-equiv]').forEach(x => x.remove());
+  const jobs = [];
+  const swap = (el, attr) => { const v = el.getAttribute(attr); if (!v || /^(data|blob|https?|mailto|tel|javascript):/i.test(v)) return; const r = resolveRef(v, base); if (r && r.path) jobs.push(resURL(r.path).then(u => el.setAttribute(attr, u || ''))); };
+  d.querySelectorAll('img[src],source[src],video[src],audio[src],track[src],input[src]').forEach(el => swap(el, 'src'));
+  d.querySelectorAll('video[poster]').forEach(el => swap(el, 'poster'));
+  d.querySelectorAll('image[href],use[href]').forEach(el => swap(el, 'href'));
+  d.querySelectorAll('image').forEach(el => el.hasAttribute('xlink:href') && swap(el, 'xlink:href'));
+  d.querySelectorAll('[srcset]').forEach(el => {
+    const parts = el.getAttribute('srcset').split(',').map(s => s.trim()).filter(Boolean);
+    jobs.push(Promise.all(parts.map(async s => { const [u, ...w] = s.split(/\s+/); const r = resolveRef(u, base); const b = r && r.path ? await resURL(r.path) : u; return [b, ...w].join(' '); })).then(a => el.setAttribute('srcset', a.join(', '))));
+  });
+  d.querySelectorAll('[style]').forEach(el => { if (/url\(/.test(el.getAttribute('style'))) jobs.push(fixCSS(el.getAttribute('style'), base).then(c => el.setAttribute('style', c))); });
+  d.querySelectorAll('style').forEach(el => jobs.push(fixCSS(el.textContent, base).then(c => { el.textContent = c; })));
+  d.querySelectorAll('link[href]').forEach(el => {
+    const rel = (el.getAttribute('rel') || '').toLowerCase(), r = resolveRef(el.getAttribute('href'), base);
+    if (!/stylesheet/.test(rel) || !r || !r.path) { if (!/stylesheet/.test(rel)) el.remove(); return; }
+    jobs.push(R.zim.get(r.path).then(async e => { if (!e) return el.remove(); const st = d.createElement('style'); if (el.media) st.media = el.media; st.textContent = await fixCSS(await R.zim.text(e), e.path); el.replaceWith(st); }));
+  });
+  d.querySelectorAll('script[src]').forEach(el => {
+    const r = resolveRef(el.getAttribute('src'), base);
+    if (!r || !r.path) return el.remove();
+    jobs.push(R.zim.get(r.path).then(async e => { const s = d.createElement('script'); if (e) s.textContent = (await R.zim.text(e)).replace(/<\/script/gi, '<\\/script'); for (const a of el.attributes) if (!/^(src|integrity|crossorigin|async|defer)$/.test(a.name)) s.setAttribute(a.name, a.value); el.replaceWith(s); }));
+  });
+  d.querySelectorAll('a[href]').forEach(a => { if (/^https?:/i.test(a.getAttribute('href'))) a.setAttribute('target', '_blank'); });
+  await Promise.all(jobs);
+  const pre = d.createElement('script');
+  pre.textContent = hash ? `try{location.hash=${JSON.stringify(encodeURIComponent(hash))}}catch(e){}` : '';
+  (d.head || d.documentElement).prepend(pre);
+  return '<!DOCTYPE html>' + d.documentElement.outerHTML;
+}
+function hook() {
+  let w, doc;
+  try { w = frame.contentWindow; doc = frame.contentDocument; } catch (e) { return; }
+  if (!doc || !R.zim) return;
+  if (!/^about:srcdoc/.test(w.location.href)) { if (R.cur) go(R.cur.path, R.cur.hash, false); return; }   // 迷子になったら戻す
+  $('load').classList.add('hide');
+  const t = doc.title; if (t) $('rTitle').textContent = t;
+  if (R.pendingY != null) { const y = R.pendingY; R.pendingY = null; setTimeout(() => w.scrollTo(0, y), 30); }
+  else if (R.cur && R.cur.hash) setTimeout(() => { const el = doc.getElementById(R.cur.hash) || doc.getElementsByName(R.cur.hash)[0]; if (el && w.scrollY < 2) el.scrollIntoView({ block: 'start' }); }, 60);
+  doc.addEventListener('click', e => {
+    if (e.defaultPrevented || e.button) return;
+    const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
+    const raw = a.getAttribute('href');
+    if (/^(mailto|tel|javascript):/i.test(raw)) return;
+    if (/^https?:/i.test(raw)) return;                 // 外部リンクは新しいタブで
+    e.preventDefault();
+    if (raw[0] === '#') { const id = decodeURIComponent(raw.slice(1)); const el = doc.getElementById(id) || doc.getElementsByName(id)[0]; try { w.location.hash = encodeURIComponent(id); } catch (er) { if (el) el.scrollIntoView({ block: 'start' }); } R.cur.hash = id; return; }
+    const r = resolveRef(raw, R.cur.path);
+    if (r && r.path) go(r.path, r.hash, true);
+  });
+  if (w.navigation && w.navigation.addEventListener) {           // Android Chrome: スクリプトによるページ移動も受け止める
+    const dir = location.href.replace(/[?#].*$/, '').replace(/[^/]*$/, '');
+    w.navigation.addEventListener('navigate', ev => {
+      const u = ev.destination.url;
+      if (/^about:/.test(u) || !ev.cancelable || ev.hashChange) return;
+      if (u.startsWith(dir)) { ev.preventDefault(); const r = resolveRef(u.slice(dir.length), R.cur.path); if (r && r.path) go(r.path, r.hash, true); }
+    });
+  }
+}
+frame.addEventListener('load', hook);
+$('rBack').onclick = () => { const h = R.hist.pop(); if (!h) return; R.backY = h.y; go(h.path, h.hash, 'back'); };
+$('rShelf').onclick = closeBook;
+$('rHome').onclick = async () => { const m = await R.zim.main(); if (m) go(m.path, '', true); };
+$('rFind').onclick = async () => {
+  const hasSearch = await R.zim.get(R.zim.contentNs + '/search').catch(() => null);
+  sheet(`<h2>タイトルで探す</h2><input class="field" id="tq" type="search" placeholder="ページ名のはじめの文字" autocomplete="off">
+    ${hasSearch && /html/.test(hasSearch.mime) ? `<button class="opt" data-v="${esc('p:' + hasSearch.path)}">${ico('text')}この本の「本文検索」ページを開く</button>` : ''}
+    <ul class="res" id="tr"></ul>`, s => {
+    const i = s.querySelector('#tq'); let tm = 0, tok = 0;
+    i.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
+      const q = i.value.trim(), my = ++tok; if (!q) { s.querySelector('#tr').innerHTML = ''; return; }
+      const r = await R.zim.titleSearch(q, 30).catch(() => []);
+      if (my !== tok) return;
+      s.querySelector('#tr').innerHTML = r.length ? r.map(x => `<li><button class="opt" data-v="${esc('p:' + x.path)}">${esc(x.title)}</button></li>`).join('') : '<li><p>見つかりませんでした。</p></li>';
+    }, 220); };
+    setTimeout(() => i.focus(), 60);
+  }).then(v => { if (v && v.startsWith('p:')) go(v.slice(2), '', true); });
+};
+
+/* ---------- 起動 ---------- */
+try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
+(async () => {
+  db = await openDB();
+  if (db) { try { await dbAll('books'); } catch (e) { db = null; } }
+  await load(); showUsage();
+})();
+}
