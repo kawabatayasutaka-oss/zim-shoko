@@ -11,12 +11,18 @@ const fmtDate = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.ge
 /* ---------- 保存（IndexedDB） ---------- */
 let db = null;
 const memFiles = new Map();            // 保存できなかった本（この画面を開いている間だけ）
-let memMeta = { folders: [], books: [] };
+let memMeta = { folders: [], books: [], favs: [] };
 function openDB() {
   return new Promise(res => {
     try {
-      const r = indexedDB.open('zim-shoko', 1);
-      r.onupgradeneeded = () => { const d = r.result; d.createObjectStore('folders', { keyPath: 'id' }); d.createObjectStore('books', { keyPath: 'id' }); d.createObjectStore('files'); };
+      const r = indexedDB.open('zim-shoko', 2);
+      r.onupgradeneeded = () => {
+        const d = r.result, has = n => d.objectStoreNames.contains(n);
+        if (!has('folders')) d.createObjectStore('folders', { keyPath: 'id' });
+        if (!has('books')) d.createObjectStore('books', { keyPath: 'id' });
+        if (!has('files')) d.createObjectStore('files');
+        if (!has('favs')) d.createObjectStore('favs', { keyPath: 'id' });
+      };
       r.onsuccess = () => res(r.result); r.onerror = () => res(null);
     } catch (e) { res(null); }
   });
@@ -31,18 +37,31 @@ const dbDel = (s, k) => db ? tx(s, 'readwrite', st => st.delete(k)) : Promise.re
 const dbGet = (s, k) => db ? tx(s, 'readonly', st => st.get(k)) : Promise.resolve(undefined);
 
 /* ---------- 状態 ---------- */
-const S = { folders: [], books: [], cur: null };
+const S = { folders: [], books: [], favs: [], cur: null };
+const FAV = '★';
 const folderOf = id => S.folders.find(f => f.id === id);
 const pathOf = id => { const p = []; let f = folderOf(id); while (f) { p.unshift(f); f = folderOf(f.parent); } return p; };
 const bandColor = s => { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) >>> 0; return `hsl(${h % 360} 45% 42%)`; };
 try { const c = localStorage.getItem('shoko-cur'); if (c) S.cur = c; } catch (e) {}
 
 async function load() {
-  [S.folders, S.books] = await Promise.all([dbAll('folders'), dbAll('books')]);
-  if (S.cur && !folderOf(S.cur)) S.cur = null;
+  [S.folders, S.books, S.favs] = await Promise.all([dbAll('folders'), dbAll('books'), dbAll('favs').catch(() => [])]);
+  if (S.cur && S.cur !== FAV && !folderOf(S.cur)) S.cur = null;
+  libDepth = depthOf(S.cur); pushHist(libDepth);   // 開いたときのフォルダの深さぶん、端末の「戻る」用の印を置く
   render();
 }
-function setCur(id) { S.cur = id; try { localStorage.setItem('shoko-cur', id || ''); } catch (e) {} $('q').value = ''; render(); scrollTo(0, 0); }
+/* 端末の「戻る」（Androidの戻るボタン・ジェスチャー）に合わせるための履歴 */
+const HIST = (() => { try { return window.top === window; } catch (e) { return false; } })();
+let skipPop = 0, libDepth = 0;
+const depthOf = id => id === FAV ? 1 : pathOf(id).length;
+function pushHist(n) { if (!HIST) return; for (let i = 0; i < n; i++) try { history.pushState({ zs: 1 }, ''); } catch (e) {} }
+function popHist(n) { if (!HIST || n <= 0) return; skipPop++; try { history.go(-n); } catch (e) { skipPop--; } }
+function setCur(id, fromPop) {
+  const d = depthOf(id);
+  if (!fromPop) { if (d > libDepth) pushHist(d - libDepth); else popHist(libDepth - d); }
+  libDepth = d;
+  S.cur = id; try { localStorage.setItem('shoko-cur', id || ''); } catch (e) {} $('q').value = ''; render(); scrollTo(0, 0);
+}
 
 /* ---------- 本棚の描画 ---------- */
 function countIn(fid) {
@@ -59,7 +78,8 @@ function bookRow(b, showPath) {
 }
 function render() {
   const q = $('q').value.trim().toLowerCase();
-  const crumb = [{ id: null, name: '本棚' }, ...pathOf(S.cur)];
+  const crumb = S.cur === FAV ? [{ id: null, name: '本棚' }, { id: FAV, name: 'お気に入り' }] : [{ id: null, name: '本棚' }, ...pathOf(S.cur)];
+  $('dock').classList.toggle('hide', S.cur === FAV && !q);
   $('crumb').innerHTML = q ? `<b>「${esc($('q').value.trim())}」の検索結果</b>` :
     crumb.map((c, i) => i === crumb.length - 1 ? `<b>${esc(c.name)}</b>` : `<button data-go="${esc(c.id || '')}">${esc(c.name)}</button><span aria-hidden="true">›</span>`).join('');
   let html = '';
@@ -68,14 +88,26 @@ function render() {
     const fh = S.folders.filter(f => f.name.toLowerCase().includes(q));
     html = fh.map(f => folderRow(f, true)).join('') + hits.map(b => bookRow(b, true)).join('');
     if (!html) html = `<li class="empty">見つかりませんでした。</li>`;
+  } else if (S.cur === FAV) {
+    const fv = S.favs.filter(f => S.books.some(b => b.id === f.book)).sort((a, b) => b.added - a.added);
+    html = fv.map(favRow).join('') || `<li class="empty"><strong>お気に入りはまだありません</strong>本を読んでいるときに上の星を押すと、そのページがここに入ります。本そのものは、本の「⋯」から登録できます。</li>`;
   } else {
     const fs = S.folders.filter(f => (f.parent || null) === S.cur).sort((a, b) => jaSort(a.name, b.name));
     const bs = S.books.filter(b => (b.folder || null) === S.cur).sort((a, b) => jaSort(a.title, b.title));
-    html = fs.map(f => folderRow(f)).join('') + bs.map(b => bookRow(b)).join('');
+    const nf = S.favs.filter(f => S.books.some(b => b.id === f.book)).length;
+    html = (S.cur === null && nf ? `<li class="row" data-f="${FAV}"><div class="ic fold fav">${ico('star')}</div><div class="meta"><div class="nm">お気に入り</div><div class="sb"><span>${nf}件</span></div></div></li>` : '')
+      + fs.map(f => folderRow(f)).join('') + bs.map(b => bookRow(b)).join('');
     if (!html) html = S.cur ? `<li class="empty"><strong>空のフォルダです</strong>下の「ZIMを追加」でこのフォルダに本を入れるか、ほかの本を「移動」で入れられます。</li>`
       : `<li class="empty"><strong>まだ本がありません</strong>「ZIMを追加」でスマホの中の .zim ファイルを選ぶと、この本棚に保存されます。フォルダを作って分類もできます。</li>`;
   }
   $('list').innerHTML = html;
+}
+function favRow(f) {
+  const b = S.books.find(x => x.id === f.book);
+  const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
+  return `<li class="row" data-fav="${esc(f.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+    <div class="meta"><div class="nm">${esc(f.title)}</div><div class="sb">${f.path ? `<span>${esc(b.title)}</span>` : '<span>本</span>'}<span>${fmtDate(f.added)}</span></div></div>
+    <button class="more" data-mfav="${esc(f.id)}" aria-label="${esc(f.title)}の操作">${ico('more')}</button></li>`;
 }
 function folderRow(f, showPath) {
   const n = countIn(f.id), subs = S.folders.filter(x => x.parent === f.id).length;
@@ -131,11 +163,13 @@ function pickFolder(title, exclude) {   // exclude: フォルダid（自分と�
 $('crumb').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) setCur(b.dataset.go || null); });
 $('q').addEventListener('input', render);
 $('list').addEventListener('click', e => {
-  const mb = e.target.closest('[data-mb]'), mf = e.target.closest('[data-mf]');
+  const mb = e.target.closest('[data-mb]'), mf = e.target.closest('[data-mf]'), mv = e.target.closest('[data-mfav]');
   if (mb) return bookMenu(mb.dataset.mb);
   if (mf) return folderMenu(mf.dataset.mf);
+  if (mv) return favMenu(mv.dataset.mfav);
   const r = e.target.closest('.row');
-  if (r && r.dataset.f) setCur(r.dataset.f);
+  if (r && r.dataset.fav) openFav(r.dataset.fav);
+  else if (r && r.dataset.f) setCur(r.dataset.f);
   else if (r && r.dataset.b) openBook(r.dataset.b);
 });
 $('newFolder').onclick = async () => {
@@ -149,16 +183,37 @@ async function bookMenu(id) {
     ${b.last ? `<button class="opt" data-v="cont">${ico('text')}続きから読む</button>` : ''}
     <button class="opt" data-v="top">${ico('home')}表紙から開く</button>
     <button class="opt" data-v="ren">${ico('text')}名前を変える</button>
+    <button class="opt" data-v="fav">${ico('star')}${favOf(id, null) ? 'お気に入りから外す' : 'お気に入りに登録'}</button>
     <button class="opt" data-v="mv">${ico('folder')}フォルダへ移動</button>
     <button class="opt danger" data-v="del">${ico('x')}本棚から削除</button>`);
+  if (v === 'fav') { const f = favOf(id, null); if (f) await delFav(f.id); else await addFav({ book: id, path: null, title: b.title, y: 0 }); render(); flash(f ? 'お気に入りから外しました' : 'お気に入りに登録しました'); }
   if (v === 'cont') openBook(id);
   if (v === 'top') openBook(id, true);
   if (v === 'ren') { const n = await ask('本の名前', b.title, '変更'); if (n) { b.title = n; await dbPut('books', b); render(); } }
   if (v === 'mv') { const t = await pickFolder(`「${b.title}」の移動先`); if (t !== undefined) { b.folder = t; await dbPut('books', b); render(); } }
   if (v === 'del' && await confirmSheet('本を削除しますか？', `「${b.title}」をこのアプリの本棚から消します。スマホの中の元のファイルは残ります。`, '削除')) {
-    await dbDel('books', id); await dbDel('files', id).catch(() => {}); memFiles.delete(id); S.books = S.books.filter(x => x.id !== id); render(); showUsage();
+    await dbDel('books', id); await dbDel('files', id).catch(() => {}); memFiles.delete(id); S.books = S.books.filter(x => x.id !== id);
+    for (const f of S.favs.filter(f => f.book === id)) await delFav(f.id);
+    render(); showUsage();
   }
 }
+/* ---------- お気に入り ---------- */
+const favOf = (book, path) => S.favs.find(f => f.book === book && (f.path || null) === (path || null));
+async function addFav(o) { const f = { id: uid(), added: Date.now(), ...o }; await dbPut('favs', f).catch(() => {}); S.favs.push(f); return f; }
+async function delFav(id) { await dbDel('favs', id).catch(() => {}); S.favs = S.favs.filter(f => f.id !== id); }
+function openFav(id) { const f = S.favs.find(x => x.id === id); if (f) openBook(f.book, f.path ? { path: f.path, y: f.y || 0 } : false); }
+async function favMenu(id) {
+  const f = S.favs.find(x => x.id === id), b = S.books.find(x => x.id === f.book);
+  const v = await sheet(`<h2>${esc(f.title)}</h2><p>${esc(b ? b.title : '')}</p>
+    <button class="opt" data-v="open">${ico('text')}開く</button>
+    <button class="opt" data-v="ren">${ico('text')}名前を変える</button>
+    <button class="opt danger" data-v="del">${ico('x')}お気に入りから外す</button>`);
+  if (v === 'open') openFav(id);
+  if (v === 'ren') { const n = await ask('お気に入りの名前', f.title, '変更'); if (n) { f.title = n; await dbPut('favs', f).catch(() => {}); render(); } }
+  if (v === 'del') { await delFav(id); render(); }
+}
+let flashT = 0;
+function flash(msg) { const el = $('flash'); el.textContent = msg; el.classList.remove('hide'); clearTimeout(flashT); flashT = setTimeout(() => el.classList.add('hide'), 1800); }
 async function folderMenu(id) {
   const f = folderOf(id);
   const v = await sheet(`<h2>${esc(f.name)}</h2><p>${countIn(id)}冊</p>
@@ -230,41 +285,66 @@ async function fixCSS(css, base) {
   await Promise.all(refs.map(async m => { const r = resolveRef(m[2], base); if (r && r.path && !/^data:/.test(m[2])) map.set(m[2], await resURL(r.path)); }));
   return css.replace(/url\(\s*(['"]?)([^'")]+)\1\s*\)/g, (all, q, u) => map.get(u) ? `url("${map.get(u)}")` : all);
 }
-async function openBook(id, fromTop) {
+async function openBook(id, opt) {
+  const fromTop = opt === true, at = opt && typeof opt === 'object' ? opt : null;
   const b = S.books.find(x => x.id === id);
   let blob = memFiles.get(id) || await dbGet('files', id).catch(() => null);
   if (!blob) return toast('この本のデータが見つかりません。もう一度「ZIMを追加」してください。');
   try { R.zim = await Zim.open(blob); } catch (e) { return toast('開けませんでした：' + e.message); }
   R.book = b; R.hist = []; R.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u))); R.urls.clear();
   $('rTitle').textContent = b.title;
+  if ($('reader').classList.contains('hide')) { pushHist(1); R.armed = HIST; }
   $('reader').classList.remove('hide'); document.body.style.overflow = 'hidden';
-  let start = null;
-  if (!fromTop && b.last) start = b.last;
-  if (!start) { const m = await R.zim.main(); start = m ? m.path : null; }
+  let start = null, y = 0;
+  if (at) { start = at.path; y = at.y || 0; }
+  else if (!fromTop && b.last) { start = b.last; y = b.lastY || 0; }
+  if (!start) { const m = await R.zim.main(); start = m ? m.path : null; y = 0; }
   if (!start) return toast('表紙のページが見つかりませんでした。');
-  go(start, '', false);
+  go(start, '', 'open', y);
 }
-function closeBook() {
+function saveY() { if (!R.book || !R.cur || R.loading) return; try { R.book.lastY = Math.round(frame.contentWindow.scrollY); } catch (e) { return; } dbPut('books', R.book).catch(() => {}); }
+function closeBook(fromPop) {
+  saveY();
+  if (!fromPop && R.armed) popHist(1);
+  R.armed = false;
   $('reader').classList.add('hide'); document.body.style.overflow = '';
-  frame.srcdoc = '<!DOCTYPE html><title></title>'; R.zim = null; render();
+  frame.srcdoc = '<!DOCTYPE html><title></title>'; R.zim = null; R.cur = null; render();
 }
-async function go(path, hash, push) {
+function doBack(fromPop) {
+  const h = R.hist.pop();
+  if (!h) return closeBook(fromPop);                       // 元のページがなければ本棚へ
+  if (fromPop) pushHist(1);                                 // 端末の「戻る」用の印を置き直す
+  go(h.path, '', 'back', h.y);                              // 前のページの、読んでいた位置へ
+}
+addEventListener('popstate', () => {
+  if (skipPop > 0) { skipPop--; return; }
+  if (sheetDone) { sheetDone(null); pushHist(1); return; }
+  if (!$('reader').classList.contains('hide')) return doBack(true);
+  if (libDepth > 0) {
+    libDepth--;
+    const tgt = S.cur === FAV ? null : (pathOf(S.cur)[libDepth - 1] || { id: null }).id;
+    setCur(tgt, true);
+  }
+});
+async function go(path, hash, push, y) {
   const tok = ++R.token;
+  R.loading = true;
   $('load').classList.remove('hide');
   try {
     const e = await R.zim.get(path);
-    if (!e) { $('load').classList.add('hide'); return toast('ページが見つかりません：' + path); }
-    if (!/html/.test(e.mime)) { $('load').classList.add('hide'); return toast('この種類のファイルは表示できません（' + e.mime + '）'); }
+    if (!e) { $('load').classList.add('hide'); R.loading = false; return toast('ページが見つかりません：' + path); }
+    if (!/html/.test(e.mime)) { $('load').classList.add('hide'); R.loading = false; return toast('この種類のファイルは表示できません（' + e.mime + '）'); }
     const html = await R.zim.text(e);
     const doc = await buildDoc(html, e.path, hash);
     if (tok !== R.token) return;
-    if (push === true && R.cur) { let y = 0; try { y = frame.contentWindow.scrollY; } catch (er) {} R.hist.push({ ...R.cur, y }); }
+    if (push === true && R.cur) { let cy = 0; try { cy = frame.contentWindow.scrollY; } catch (er) {} R.hist.push({ ...R.cur, y: cy }); }
     R.cur = { path: e.path, hash };
-    R.pendingY = push === 'back' ? R.backY : null;
+    R.pendingY = y > 0 ? y : null;
     frame.srcdoc = doc;
-    $('rBack').disabled = !R.hist.length;
-    R.book.last = e.path; R.book.lastAt = Date.now(); dbPut('books', R.book).catch(() => {});
-  } catch (err) { $('load').classList.add('hide'); toast('表示できませんでした：' + (err.message || err)); }
+    $('rBack').setAttribute('aria-label', R.hist.length ? '前のページへ戻る' : '本棚へ戻る');
+    R.book.last = e.path; R.book.lastY = R.pendingY || 0; R.book.lastAt = Date.now(); dbPut('books', R.book).catch(() => {});
+    setStar();
+  } catch (err) { $('load').classList.add('hide'); R.loading = false; toast('表示できませんでした：' + (err.message || err)); }
 }
 async function buildDoc(html, base, hash) {
   const d = new DOMParser().parseFromString(html, 'text/html');
@@ -303,10 +383,17 @@ function hook() {
   try { w = frame.contentWindow; doc = frame.contentDocument; } catch (e) { return; }
   if (!doc || !R.zim) return;
   if (!/^about:srcdoc/.test(w.location.href)) { if (R.cur) go(R.cur.path, R.cur.hash, false); return; }   // 迷子になったら戻す
-  $('load').classList.add('hide');
+  $('load').classList.add('hide'); R.loading = false;
   const t = doc.title; if (t) $('rTitle').textContent = t;
-  if (R.pendingY != null) { const y = R.pendingY; R.pendingY = null; setTimeout(() => w.scrollTo(0, y), 30); }
+  if (R.pendingY != null) {                                   // 戻ったときに、読んでいた位置へ（画像の読み込みなどで崩れても直す）
+    const y = R.pendingY; R.pendingY = null; let stop = false;
+    const cancel = () => { stop = true; };
+    ['touchstart', 'wheel', 'keydown'].forEach(t => w.addEventListener(t, cancel, { once: true, passive: true }));
+    [0, 60, 180, 400, 800, 1400, 2200].forEach(ms => setTimeout(() => { if (!stop && Math.abs(w.scrollY - y) > 2) w.scrollTo(0, y); }, ms));
+  }
   else if (R.cur && R.cur.hash) setTimeout(() => { const el = doc.getElementById(R.cur.hash) || doc.getElementsByName(R.cur.hash)[0]; if (el && w.scrollY < 2) el.scrollIntoView({ block: 'start' }); }, 60);
+  let st = 0;
+  w.addEventListener('scroll', () => { clearTimeout(st); st = setTimeout(() => { if (frame.contentWindow === w && !R.loading) saveY(); }, 600); }, { passive: true });
   doc.addEventListener('click', e => {
     if (e.defaultPrevented || e.button) return;
     const a = e.target.closest && e.target.closest('a[href]'); if (!a) return;
@@ -328,24 +415,44 @@ function hook() {
   }
 }
 frame.addEventListener('load', hook);
-$('rBack').onclick = () => { const h = R.hist.pop(); if (!h) return; R.backY = h.y; go(h.path, h.hash, 'back'); };
-$('rShelf').onclick = closeBook;
+$('rBack').onclick = () => doBack(false);
+$('rShelf').onclick = () => closeBook(false);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveY(); });
+function setStar() { const on = !!(R.book && R.cur && favOf(R.book.id, R.cur.path)); $('rStar').classList.toggle('on', on); $('rStar').setAttribute('aria-label', on ? 'お気に入りから外す' : 'このページをお気に入りに登録'); }
+$('rStar').onclick = async () => {
+  if (!R.book || !R.cur) return;
+  const f = favOf(R.book.id, R.cur.path);
+  if (f) { await delFav(f.id); flash('お気に入りから外しました'); }
+  else {
+    let y = 0, t = ''; try { y = Math.round(frame.contentWindow.scrollY); t = frame.contentDocument.title; } catch (e) {}
+    await addFav({ book: R.book.id, path: R.cur.path, title: t || $('rTitle').textContent || R.cur.path, y });
+    flash('このページをお気に入りに登録しました');
+  }
+  setStar();
+};
 $('rHome').onclick = async () => { const m = await R.zim.main(); if (m) go(m.path, '', true); };
 $('rFind').onclick = async () => {
   const hasSearch = await R.zim.get(R.zim.contentNs + '/search').catch(() => null);
   sheet(`<h2>タイトルで探す</h2><input class="field" id="tq" type="search" placeholder="ページ名のはじめの文字" autocomplete="off">
     ${hasSearch && /html/.test(hasSearch.mime) ? `<button class="opt" data-v="${esc('p:' + hasSearch.path)}">${ico('text')}この本の「本文検索」ページを開く</button>` : ''}
-    <ul class="res" id="tr"></ul>`, s => {
+    <ul class="res" id="tr">${bookFavs()}</ul>`, s => {
     const i = s.querySelector('#tq'); let tm = 0, tok = 0;
     i.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => {
-      const q = i.value.trim(), my = ++tok; if (!q) { s.querySelector('#tr').innerHTML = ''; return; }
+      const q = i.value.trim(), my = ++tok; if (!q) { s.querySelector('#tr').innerHTML = bookFavs(); return; }
       const r = await R.zim.titleSearch(q, 30).catch(() => []);
       if (my !== tok) return;
       s.querySelector('#tr').innerHTML = r.length ? r.map(x => `<li><button class="opt" data-v="${esc('p:' + x.path)}">${esc(x.title)}</button></li>`).join('') : '<li><p>見つかりませんでした。</p></li>';
     }, 220); };
     setTimeout(() => i.focus(), 60);
-  }).then(v => { if (v && v.startsWith('p:')) go(v.slice(2), '', true); });
+  }).then(v => {
+    if (v && v.startsWith('p:')) go(v.slice(2), '', true);
+    if (v && v.startsWith('f:')) { const f = S.favs.find(x => x.id === v.slice(2)); if (f) go(f.path, '', true, f.y || 0); }
+  });
 };
+function bookFavs() {
+  const fv = S.favs.filter(f => R.book && f.book === R.book.id && f.path).sort((a, b) => b.added - a.added);
+  return fv.length ? `<li><p>この本のお気に入り</p></li>` + fv.map(f => `<li><button class="opt" data-v="${esc('f:' + f.id)}">${ico('star')}${esc(f.title)}</button></li>`).join('') : '';
+}
 
 /* ---------- 起動 ---------- */
 try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}

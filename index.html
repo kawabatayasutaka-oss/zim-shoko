@@ -39,6 +39,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
  <symbol id="i-fplus" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 10v6M9 13h6"/></symbol>
  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+ <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M5 11h14M5 16h9"/></symbol>
 </svg>
 
@@ -64,6 +65,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .ic.fold{background:none;color:var(--ai)}
 .ic.fold svg{width:40px;height:40px;stroke-width:1.5}
 .ic.fold svg path{fill:color-mix(in srgb,var(--ai) 14%,transparent)}
+.ic.fav{color:var(--shu)}.ic.fav svg path{fill:color-mix(in srgb,var(--shu) 18%,transparent)}
 .meta{flex:1}
 .nm{font-weight:600;line-height:1.35;overflow-wrap:anywhere}
 .sb{font-size:13px;color:var(--sub);display:flex;gap:8px;flex-wrap:wrap;margin-top:2px}
@@ -96,6 +98,8 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .tb{display:flex;align-items:center;gap:2px;padding:2px 4px;padding-top:max(2px,env(safe-area-inset-top));border-bottom:1px solid var(--line);background:var(--bg)}
 .tb button{width:44px;height:44px;border:0;background:none;border-radius:10px;display:grid;place-items:center;cursor:pointer}
 .tb button:disabled{opacity:.3}
+#rStar.on{color:var(--shu)}#rStar.on svg{fill:currentColor}
+.flash{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:10px 16px;border-radius:20px;font-size:14px;z-index:30;white-space:nowrap;max-width:92vw;overflow:hidden;text-overflow:ellipsis}
 .tb .tt{flex:1;font-size:14px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;padding:0 4px}
 #frame{flex:1;width:100%;border:0;background:#fff}
 .load{position:absolute;left:0;right:0;top:calc(48px + env(safe-area-inset-top));height:2px;background:var(--ai);transform-origin:left;animation:ld 1s ease-in-out infinite}
@@ -106,6 +110,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
     <button id="rBack" aria-label="戻る"><svg class="i"><use href="#i-back"/></svg></button>
     <button id="rShelf" aria-label="本棚へ"><svg class="i"><use href="#i-shelf"/></svg></button>
     <div class="tt" id="rTitle"></div>
+    <button id="rStar" aria-label="このページをお気に入りに登録"><svg class="i"><use href="#i-star"/></svg></button>
     <button id="rHome" aria-label="表紙へ"><svg class="i"><use href="#i-home"/></svg></button>
     <button id="rFind" aria-label="タイトル検索"><svg class="i"><use href="#i-search"/></svg></button>
   </div>
@@ -131,6 +136,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .res .opt{min-height:48px}
 .lvl{display:inline-block}
 </style>
+<div id="flash" class="flash hide" role="status"></div>
 <div id="veil" class="hide"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 
 <script src="lib/fzstd.js"></script>
