@@ -40,6 +40,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
  <symbol id="i-fplus" viewBox="0 0 24 24"><path d="M3 7a2 2 0 012-2h4l2 2h8a2 2 0 012 2v8a2 2 0 01-2 2H5a2 2 0 01-2-2z"/><path d="M12 10v6M9 13h6"/></symbol>
  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
+ <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M5 11h14M5 16h9"/></symbol>
 </svg>
 
@@ -72,6 +73,8 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .tag{color:var(--shu);font-weight:600}
 .more{width:44px;height:44px;border:0;background:none;border-radius:50%;display:grid;place-items:center;color:var(--sub);cursor:pointer;flex:none}
 .more:focus-visible,.btn:focus-visible,.tb button:focus-visible{outline:2px solid var(--ai);outline-offset:2px}
+.hhead{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px max(4vw,16px);font-size:13px;color:var(--sub);border-bottom:1px solid var(--line)}
+.hhead .btn{height:40px;font-size:14px;color:var(--shu)}
 .empty{padding:48px max(4vw,16px);text-align:center;color:var(--sub)}
 .empty strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
 .dock{position:fixed;left:0;right:0;bottom:0;display:flex;gap:10px;justify-content:center;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:linear-gradient(transparent,var(--bg) 30%)}

@@ -11,17 +11,18 @@ const fmtDate = t => { const d = new Date(t); return `${d.getMonth() + 1}/${d.ge
 /* ---------- 保存（IndexedDB） ---------- */
 let db = null;
 const memFiles = new Map();            // 保存できなかった本（この画面を開いている間だけ）
-let memMeta = { folders: [], books: [], favs: [] };
+let memMeta = { folders: [], books: [], favs: [], hist: [] };
 function openDB() {
   return new Promise(res => {
     try {
-      const r = indexedDB.open('zim-shoko', 2);
+      const r = indexedDB.open('zim-shoko', 3);
       r.onupgradeneeded = () => {
         const d = r.result, has = n => d.objectStoreNames.contains(n);
         if (!has('folders')) d.createObjectStore('folders', { keyPath: 'id' });
         if (!has('books')) d.createObjectStore('books', { keyPath: 'id' });
         if (!has('files')) d.createObjectStore('files');
         if (!has('favs')) d.createObjectStore('favs', { keyPath: 'id' });
+        if (!has('hist')) d.createObjectStore('hist', { keyPath: 'id' });
       };
       r.onsuccess = () => res(r.result); r.onerror = () => res(null);
     } catch (e) { res(null); }
@@ -37,23 +38,23 @@ const dbDel = (s, k) => db ? tx(s, 'readwrite', st => st.delete(k)) : Promise.re
 const dbGet = (s, k) => db ? tx(s, 'readonly', st => st.get(k)) : Promise.resolve(undefined);
 
 /* ---------- 状態 ---------- */
-const S = { folders: [], books: [], favs: [], cur: null };
-const FAV = '★';
+const S = { folders: [], books: [], favs: [], hist: [], cur: null };
+const FAV = '★', HISTV = '◷', SPECIAL = { [FAV]: 'お気に入り', [HISTV]: '履歴' };
 const folderOf = id => S.folders.find(f => f.id === id);
 const pathOf = id => { const p = []; let f = folderOf(id); while (f) { p.unshift(f); f = folderOf(f.parent); } return p; };
 const bandColor = s => { let h = 0; for (const c of s) h = (h * 31 + c.codePointAt(0)) >>> 0; return `hsl(${h % 360} 45% 42%)`; };
 try { const c = localStorage.getItem('shoko-cur'); if (c) S.cur = c; } catch (e) {}
 
 async function load() {
-  [S.folders, S.books, S.favs] = await Promise.all([dbAll('folders'), dbAll('books'), dbAll('favs').catch(() => [])]);
-  if (S.cur && S.cur !== FAV && !folderOf(S.cur)) S.cur = null;
+  [S.folders, S.books, S.favs, S.hist] = await Promise.all([dbAll('folders'), dbAll('books'), dbAll('favs').catch(() => []), dbAll('hist').catch(() => [])]);
+  if (S.cur && !SPECIAL[S.cur] && !folderOf(S.cur)) S.cur = null;
   libDepth = depthOf(S.cur); pushHist(libDepth);   // 開いたときのフォルダの深さぶん、端末の「戻る」用の印を置く
   render();
 }
 /* 端末の「戻る」（Androidの戻るボタン・ジェスチャー）に合わせるための履歴 */
 const HIST = (() => { try { return window.top === window; } catch (e) { return false; } })();
 let skipPop = 0, libDepth = 0;
-const depthOf = id => id === FAV ? 1 : pathOf(id).length;
+const depthOf = id => SPECIAL[id] ? 1 : pathOf(id).length;
 function pushHist(n) { if (!HIST) return; for (let i = 0; i < n; i++) try { history.pushState({ zs: 1 }, ''); } catch (e) {} }
 function popHist(n) { if (!HIST || n <= 0) return; skipPop++; try { history.go(-n); } catch (e) { skipPop--; } }
 function setCur(id, fromPop) {
@@ -78,8 +79,8 @@ function bookRow(b, showPath) {
 }
 function render() {
   const q = $('q').value.trim().toLowerCase();
-  const crumb = S.cur === FAV ? [{ id: null, name: '本棚' }, { id: FAV, name: 'お気に入り' }] : [{ id: null, name: '本棚' }, ...pathOf(S.cur)];
-  $('dock').classList.toggle('hide', S.cur === FAV && !q);
+  const crumb = SPECIAL[S.cur] ? [{ id: null, name: '本棚' }, { id: S.cur, name: SPECIAL[S.cur] }] : [{ id: null, name: '本棚' }, ...pathOf(S.cur)];
+  $('dock').classList.toggle('hide', !!SPECIAL[S.cur] && !q);
   $('crumb').innerHTML = q ? `<b>「${esc($('q').value.trim())}」の検索結果</b>` :
     crumb.map((c, i) => i === crumb.length - 1 ? `<b>${esc(c.name)}</b>` : `<button data-go="${esc(c.id || '')}">${esc(c.name)}</button><span aria-hidden="true">›</span>`).join('');
   let html = '';
@@ -88,6 +89,10 @@ function render() {
     const fh = S.folders.filter(f => f.name.toLowerCase().includes(q));
     html = fh.map(f => folderRow(f, true)).join('') + hits.map(b => bookRow(b, true)).join('');
     if (!html) html = `<li class="empty">見つかりませんでした。</li>`;
+  } else if (S.cur === HISTV) {
+    const hv = S.hist.filter(h => S.books.some(b => b.id === h.book)).sort((a, b) => b.at - a.at);
+    html = hv.length ? `<li class="hhead"><span>新しい順に${hv.length}件</span><button class="btn" data-clear="1">履歴をすべて消す</button></li>` + hv.map(histRow).join('')
+      : `<li class="empty"><strong>履歴はまだありません</strong>本のページを開くと、ここに新しい順に並びます。</li>`;
   } else if (S.cur === FAV) {
     const fv = S.favs.filter(f => S.books.some(b => b.id === f.book)).sort((a, b) => b.added - a.added);
     html = fv.map(favRow).join('') || `<li class="empty"><strong>お気に入りはまだありません</strong>本を読んでいるときに上の星を押すと、そのページがここに入ります。本そのものは、本の「⋯」から登録できます。</li>`;
@@ -95,12 +100,23 @@ function render() {
     const fs = S.folders.filter(f => (f.parent || null) === S.cur).sort((a, b) => jaSort(a.name, b.name));
     const bs = S.books.filter(b => (b.folder || null) === S.cur).sort((a, b) => jaSort(a.title, b.title));
     const nf = S.favs.filter(f => S.books.some(b => b.id === f.book)).length;
+    const nh = S.hist.filter(h => S.books.some(b => b.id === h.book)).length;
     html = (S.cur === null && nf ? `<li class="row" data-f="${FAV}"><div class="ic fold fav">${ico('star')}</div><div class="meta"><div class="nm">お気に入り</div><div class="sb"><span>${nf}件</span></div></div></li>` : '')
+      + (S.cur === null && nh ? `<li class="row" data-f="${HISTV}"><div class="ic fold">${ico('clock')}</div><div class="meta"><div class="nm">履歴</div><div class="sb"><span>${nh}件</span></div></div></li>` : '')
       + fs.map(f => folderRow(f)).join('') + bs.map(b => bookRow(b)).join('');
     if (!html) html = S.cur ? `<li class="empty"><strong>空のフォルダです</strong>下の「ZIMを追加」でこのフォルダに本を入れるか、ほかの本を「移動」で入れられます。</li>`
       : `<li class="empty"><strong>まだ本がありません</strong>「ZIMを追加」でスマホの中の .zim ファイルを選ぶと、この本棚に保存されます。フォルダを作って分類もできます。</li>`;
   }
   $('list').innerHTML = html;
+}
+const fmtTime = t => { const d = new Date(t), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
+  return d.toDateString() === n.toDateString() ? `今日 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; };
+function histRow(h) {
+  const b = S.books.find(x => x.id === h.book);
+  const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
+  return `<li class="row" data-hist="${esc(h.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+    <div class="meta"><div class="nm">${esc(h.title)}</div><div class="sb"><span>${esc(b.title)}</span><span>${fmtTime(h.at)}</span></div></div>
+    <button class="more" data-mhist="${esc(h.id)}" aria-label="${esc(h.title)}の操作">${ico('more')}</button></li>`;
 }
 function favRow(f) {
   const b = S.books.find(x => x.id === f.book);
@@ -163,12 +179,16 @@ function pickFolder(title, exclude) {   // exclude: フォルダid（自分と�
 $('crumb').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) setCur(b.dataset.go || null); });
 $('q').addEventListener('input', render);
 $('list').addEventListener('click', e => {
+  if (e.target.closest('[data-clear]')) return clearHist();
+  const mh = e.target.closest('[data-mhist]');
+  if (mh) return histMenu(mh.dataset.mhist);
   const mb = e.target.closest('[data-mb]'), mf = e.target.closest('[data-mf]'), mv = e.target.closest('[data-mfav]');
   if (mb) return bookMenu(mb.dataset.mb);
   if (mf) return folderMenu(mf.dataset.mf);
   if (mv) return favMenu(mv.dataset.mfav);
   const r = e.target.closest('.row');
-  if (r && r.dataset.fav) openFav(r.dataset.fav);
+  if (r && r.dataset.hist) openHist(r.dataset.hist);
+  else if (r && r.dataset.fav) openFav(r.dataset.fav);
   else if (r && r.dataset.f) setCur(r.dataset.f);
   else if (r && r.dataset.b) openBook(r.dataset.b);
 });
@@ -194,6 +214,7 @@ async function bookMenu(id) {
   if (v === 'del' && await confirmSheet('本を削除しますか？', `「${b.title}」をこのアプリの本棚から消します。スマホの中の元のファイルは残ります。`, '削除')) {
     await dbDel('books', id); await dbDel('files', id).catch(() => {}); memFiles.delete(id); S.books = S.books.filter(x => x.id !== id);
     for (const f of S.favs.filter(f => f.book === id)) await delFav(f.id);
+    for (const h of S.hist.filter(h => h.book === id)) await delHist(h.id);
     render(); showUsage();
   }
 }
@@ -211,6 +232,35 @@ async function favMenu(id) {
   if (v === 'open') openFav(id);
   if (v === 'ren') { const n = await ask('お気に入りの名前', f.title, '変更'); if (n) { f.title = n; await dbPut('favs', f).catch(() => {}); render(); } }
   if (v === 'del') { await delFav(id); render(); }
+}
+/* ---------- 履歴 ---------- */
+const HMAX = 300;
+async function delHist(id) { await dbDel('hist', id).catch(() => {}); S.hist = S.hist.filter(h => h.id !== id); }
+function noteHist(path, title, y) {                       // ページを開いたら記録（同じページは新しい時刻と位置に置き換え）
+  if (!R.book) return;
+  const id = R.book.id + '|' + path;
+  let h = S.hist.find(x => x.id === id);
+  if (!h) { h = { id, book: R.book.id, path }; S.hist.push(h); }
+  h.title = title || h.title || path; h.at = Date.now(); if (y != null) h.y = y;
+  dbPut('hist', h).catch(() => {});
+  if (S.hist.length > HMAX) { S.hist.sort((a, b) => b.at - a.at); S.hist.splice(HMAX).forEach(o => dbDel('hist', o.id).catch(() => {})); }
+}
+function openHist(id) { const h = S.hist.find(x => x.id === id); if (h) openBook(h.book, { path: h.path, y: h.y || 0 }); }
+async function histMenu(id) {
+  const h = S.hist.find(x => x.id === id), b = S.books.find(x => x.id === h.book);
+  const fav = favOf(h.book, h.path);
+  const v = await sheet(`<h2>${esc(h.title)}</h2><p>${esc(b ? b.title : '')}・${fmtTime(h.at)}</p>
+    <button class="opt" data-v="open">${ico('text')}開く</button>
+    <button class="opt" data-v="fav">${ico('star')}${fav ? 'お気に入りから外す' : 'お気に入りに登録'}</button>
+    <button class="opt danger" data-v="del">${ico('x')}履歴から消す</button>`);
+  if (v === 'open') openHist(id);
+  if (v === 'fav') { if (fav) await delFav(fav.id); else await addFav({ book: h.book, path: h.path, title: h.title, y: h.y || 0 }); flash(fav ? 'お気に入りから外しました' : 'お気に入りに登録しました'); render(); }
+  if (v === 'del') { await delHist(id); render(); }
+}
+async function clearHist() {
+  if (!await confirmSheet('履歴をすべて消しますか？', '開いたページの記録を消します。本やお気に入りは消えません。', 'すべて消す')) return;
+  for (const h of S.hist.slice()) await delHist(h.id);
+  setCur(null);
 }
 let flashT = 0;
 function flash(msg) { const el = $('flash'); el.textContent = msg; el.classList.remove('hide'); clearTimeout(flashT); flashT = setTimeout(() => el.classList.add('hide'), 1800); }
@@ -302,7 +352,13 @@ async function openBook(id, opt) {
   if (!start) return toast('表紙のページが見つかりませんでした。');
   go(start, '', 'open', y);
 }
-function saveY() { if (!R.book || !R.cur || R.loading) return; try { R.book.lastY = Math.round(frame.contentWindow.scrollY); } catch (e) { return; } dbPut('books', R.book).catch(() => {}); }
+function saveY() {
+  if (!R.book || !R.cur || R.loading) return;
+  try { R.book.lastY = Math.round(frame.contentWindow.scrollY); } catch (e) { return; }
+  dbPut('books', R.book).catch(() => {});
+  const h = S.hist.find(x => x.id === R.book.id + '|' + R.cur.path);
+  if (h) { h.y = R.book.lastY; dbPut('hist', h).catch(() => {}); }
+}
 function closeBook(fromPop) {
   saveY();
   if (!fromPop && R.armed) popHist(1);
@@ -322,7 +378,7 @@ addEventListener('popstate', () => {
   if (!$('reader').classList.contains('hide')) return doBack(true);
   if (libDepth > 0) {
     libDepth--;
-    const tgt = S.cur === FAV ? null : (pathOf(S.cur)[libDepth - 1] || { id: null }).id;
+    const tgt = SPECIAL[S.cur] ? null : (pathOf(S.cur)[libDepth - 1] || { id: null }).id;
     setCur(tgt, true);
   }
 });
@@ -385,6 +441,7 @@ function hook() {
   if (!/^about:srcdoc/.test(w.location.href)) { if (R.cur) go(R.cur.path, R.cur.hash, false); return; }   // 迷子になったら戻す
   $('load').classList.add('hide'); R.loading = false;
   const t = doc.title; if (t) $('rTitle').textContent = t;
+  if (R.cur) noteHist(R.cur.path, t, R.pendingY != null ? R.pendingY : 0);
   if (R.pendingY != null) {                                   // 戻ったときに、読んでいた位置へ（画像の読み込みなどで崩れても直す）
     const y = R.pendingY; R.pendingY = null; let stop = false;
     const cancel = () => { stop = true; };
@@ -447,11 +504,14 @@ $('rFind').onclick = async () => {
   }).then(v => {
     if (v && v.startsWith('p:')) go(v.slice(2), '', true);
     if (v && v.startsWith('f:')) { const f = S.favs.find(x => x.id === v.slice(2)); if (f) go(f.path, '', true, f.y || 0); }
+    if (v && v.startsWith('h:')) { const h = S.hist.find(x => x.id === v.slice(2)); if (h) go(h.path, '', true, h.y || 0); }
   });
 };
 function bookFavs() {
   const fv = S.favs.filter(f => R.book && f.book === R.book.id && f.path).sort((a, b) => b.added - a.added);
-  return fv.length ? `<li><p>この本のお気に入り</p></li>` + fv.map(f => `<li><button class="opt" data-v="${esc('f:' + f.id)}">${ico('star')}${esc(f.title)}</button></li>`).join('') : '';
+  const hv = S.hist.filter(h => R.book && h.book === R.book.id && !(R.cur && h.path === R.cur.path)).sort((a, b) => b.at - a.at).slice(0, 8);
+  return (fv.length ? `<li><p>この本のお気に入り</p></li>` + fv.map(f => `<li><button class="opt" data-v="${esc('f:' + f.id)}">${ico('star')}${esc(f.title)}</button></li>`).join('') : '')
+    + (hv.length ? `<li><p>この本で最近見たページ</p></li>` + hv.map(h => `<li><button class="opt" data-v="${esc('h:' + h.id)}">${ico('clock')}${esc(h.title)}</button></li>`).join('') : '');
 }
 
 /* ---------- 起動 ---------- */
