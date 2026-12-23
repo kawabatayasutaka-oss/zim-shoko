@@ -502,6 +502,8 @@ async function buildDoc(html, base, hash) {
   });
   d.querySelectorAll('a[href]').forEach(a => { if (/^https?:/i.test(a.getAttribute('href'))) a.setAttribute('target', '_blank'); });
   await Promise.all(jobs);
+  const fc = fontCSS();
+  if (fc) { const st = d.createElement('style'); st.textContent = fc; (d.head || d.documentElement).appendChild(st); }
   const pre = d.createElement('script');
   pre.textContent = hash ? `try{location.hash=${JSON.stringify(encodeURIComponent(hash))}}catch(e){}` : '';
   (d.head || d.documentElement).prepend(pre);
@@ -587,7 +589,35 @@ function bookFavs() {
     + (hv.length ? `<li><p>この本で最近見たページ</p></li>` + hv.map(h => `<li><button class="opt" data-v="${esc('h:' + h.id)}">${ico('clock')}${esc(h.title)}</button></li>`).join('') : '');
 }
 
+/* ---------- 文字の書体（UDフォント） ---------- */
+const FONTS = {
+  '': { name: '本の指定どおり', note: '本やページが決めている書体で表示します' },
+  udmin: { name: 'UD明朝（BIZ UD明朝）', note: '読み間違えにくい明朝体。小説や読み物に', reg: 'BIZUDMincho-Regular', bold: 'BIZUDMincho-Bold', fb: 'serif' },
+  udgo: { name: 'UDゴシック（BIZ UDゴシック）', note: '形がはっきりしたゴシック体。小さい文字や辞書に', reg: 'BIZUDGothic-Regular', bold: 'BIZUDGothic-Bold', fb: 'sans-serif' }
+};
+let fontKey = ''; try { fontKey = localStorage.getItem('shoko-font') || ''; } catch (e) {}
+if (!FONTS[fontKey]) fontKey = '';
+const fontURL = n => new URL('fonts/' + n + '.woff2', location.href).href;
+function fontCSS() {
+  const f = FONTS[fontKey]; if (!f || !f.reg) return '';
+  return `@font-face{font-family:"ZS UD";src:url("${fontURL(f.reg)}") format("woff2");font-weight:100 500;font-display:swap}
+@font-face{font-family:"ZS UD";src:url("${fontURL(f.bold)}") format("woff2");font-weight:600 900;font-display:swap}
+body,body *:not(pre):not(code):not(kbd):not(samp):not(tt){font-family:"ZS UD",${f.fb}!important}`;
+}
+function warmFont() { const f = FONTS[fontKey]; if (f && f.reg) fetch(fontURL(f.reg)).catch(() => {}); }
+$('rFont').onclick = async () => {
+  const v = await sheet(`<h2>文字の書体</h2><p>本文の書体を切り替えます。すべての本に使われます。</p>` +
+    Object.entries(FONTS).map(([k, f]) => `<button class="opt fopt${k === fontKey ? ' cur' : ''}" data-v="ft:${k}"><b>${esc(f.name)}</b><small>${esc(f.note)}</small></button>`).join('') +
+    `<p>UDフォントは、初めて使うときに2〜4MBを読み込みます。そのあとはオフラインでも使えます。</p>`);
+  if (!v || !v.startsWith('ft:')) return;
+  fontKey = v.slice(3); try { localStorage.setItem('shoko-font', fontKey); } catch (e) {}
+  warmFont();
+  if (R.cur) { let y = 0; try { y = frame.contentWindow.scrollY; } catch (e) {} go(R.cur.path, '', false, y); }
+  flash(FONTS[fontKey].name + 'にしました');
+};
+
 /* ---------- 起動 ---------- */
+warmFont();
 try { if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(() => {}); } catch (e) {}
 (async () => {
   db = await openDB();
