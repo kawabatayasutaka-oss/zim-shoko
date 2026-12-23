@@ -58,6 +58,7 @@ const depthOf = id => SPECIAL[id] ? 1 : pathOf(id).length;
 function pushHist(n) { if (!HIST) return; for (let i = 0; i < n; i++) try { history.pushState({ zs: 1 }, ''); } catch (e) {} }
 function popHist(n) { if (!HIST || n <= 0) return; skipPop++; try { history.go(-n); } catch (e) { skipPop--; } }
 function setCur(id, fromPop) {
+  if (SEL) { SEL = null; popHist(1); }
   const d = depthOf(id);
   if (!fromPop) { if (d > libDepth) pushHist(d - libDepth); else popHist(libDepth - d); }
   libDepth = d;
@@ -73,9 +74,9 @@ function bookRow(b, showPath) {
   const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
   const where = showPath ? `<span>${esc(['本棚', ...pathOf(b.folder).map(f => f.name)].join(' › '))}</span>` : '';
   const last = b.last ? `<span class="tag">続きから</span><span>${fmtDate(b.lastAt)}</span>` : '';
-  return `<li class="row" data-b="${esc(b.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+  return `<li class="row${selCls('b:' + b.id)}" data-b="${esc(b.id)}" data-k="${esc('b:' + b.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
     <div class="meta"><div class="nm">${esc(b.title)}</div><div class="sb">${last}<span>${fmtSize(b.size)}</span>${b.temp ? '<span class="tag">未保存</span>' : ''}${where}</div></div>
-    <button class="more" data-mb="${esc(b.id)}" aria-label="${esc(b.title)}の操作">${ico('more')}</button></li>`;
+    <button class="more" data-mb="${esc(b.id)}" aria-label="${esc(b.title)}の操作">${ico('more')}</button><span class="ck" aria-hidden="true">${ico('check')}</span></li>`;
 }
 function render() {
   const q = $('q').value.trim().toLowerCase();
@@ -108,29 +109,88 @@ function render() {
       : `<li class="empty"><strong>まだ本がありません</strong>「ZIMを追加」でスマホの中の .zim ファイルを選ぶと、この本棚に保存されます。フォルダを作って分類もできます。</li>`;
   }
   $('list').innerHTML = html;
+  const keys = visKeys();
+  if (SEL) { for (const k of [...SEL]) if (!keys.includes(k)) SEL.delete(k); }
+  $('lib').classList.toggle('sel', !!SEL);
+  $('selTop').classList.toggle('hide', !!SEL || !keys.length);
+  $('dock').classList.toggle('hide', !!SEL || (!!SPECIAL[S.cur] && !q));
+  $('selbar').classList.toggle('hide', !SEL);
+  if (SEL) {
+    const n = SEL.size, sp = !q && SPECIAL[S.cur];
+    $('selN').textContent = n ? `${n}件を選択中` : '選んでください';
+    $('selAll').textContent = n && n === keys.length ? '選択を解除' : 'すべて選択';
+    $('selMove').classList.toggle('hide', !!sp);
+    $('selDel').textContent = sp === 'お気に入り' ? '外す' : sp === '履歴' ? '消す' : '削除';
+    $('selMove').disabled = $('selDel').disabled = !n;
+  }
 }
+/* ---------- まとめて選ぶ ---------- */
+let SEL = null;
+const selCls = k => SEL && SEL.has(k) ? ' on' : '';
+const visKeys = () => [...$('list').querySelectorAll('.row[data-k]')].map(r => r.dataset.k);
+function enterSel(k) { if (!SEL) { SEL = new Set(); pushHist(1); } if (k) SEL.add(k); render(); }
+function exitSel(fromPop) { if (!SEL) return; SEL = null; if (!fromPop) popHist(1); render(); }
+function toggleSel(k) { SEL.has(k) ? SEL.delete(k) : SEL.add(k); render(); }
+$('selTop').onclick = () => enterSel();
+$('selDone').onclick = () => exitSel(false);
+$('selAll').onclick = () => { const ks = visKeys(); if (SEL.size === ks.length) SEL.clear(); else ks.forEach(k => SEL.add(k)); render(); };
+const selItems = () => { const o = { b: [], f: [], v: [], h: [] }; SEL.forEach(k => o[k[0]].push(k.slice(2))); return o; };
+$('selMove').onclick = async () => {
+  const o = selItems(); if (!o.b.length && !o.f.length) return;
+  const label = [o.b.length && `本${o.b.length}冊`, o.f.length && `フォルダ${o.f.length}つ`].filter(Boolean).join('と');
+  const t = await pickFolder(`${label}の移動先`, o.f);
+  if (t === undefined) return;
+  for (const id of o.b) { const b = S.books.find(x => x.id === id); if (b) { b.folder = t; await dbPut('books', b); } }
+  for (const id of o.f) { const f = folderOf(id); if (f) { f.parent = t; await dbPut('folders', f); } }
+  flash(`${label}を「${t ? folderOf(t).name : '本棚'}」へ移動しました`);
+  exitSel(false);
+};
+$('selDel').onclick = async () => {
+  const o = selItems();
+  if (o.v.length || o.h.length) {
+    for (const id of o.v) await delFav(id);
+    for (const id of o.h) await delHist(id);
+    flash(`${o.v.length + o.h.length}件を${o.v.length ? 'お気に入りから外しました' : '履歴から消しました'}`); return exitSel(false);
+  }
+  if (!o.b.length && !o.f.length) return;
+  const label = [o.b.length && `本${o.b.length}冊`, o.f.length && `フォルダ${o.f.length}つ`].filter(Boolean).join('と');
+  if (!await confirmSheet(`${label}を削除しますか？`, (o.b.length ? '本はこのアプリの本棚から消えます（スマホの中の元のファイルは残ります）。' : '') + (o.f.length ? '削除するフォルダの中にある、選んでいない本やフォルダは、ひとつ上へ移します。' : ''), '削除')) return;
+  for (const id of o.b) {
+    await dbDel('books', id); await dbDel('files', id).catch(() => {}); memFiles.delete(id); S.books = S.books.filter(x => x.id !== id);
+    for (const f of S.favs.filter(f => f.book === id)) await delFav(f.id);
+    for (const h of S.hist.filter(h => h.book === id)) await delHist(h.id);
+  }
+  const fs = o.f.map(folderOf).filter(Boolean).sort((a, b) => pathOf(b.id).length - pathOf(a.id).length);   // 深いフォルダから
+  for (const f of fs) {
+    for (const b of S.books.filter(b => b.folder === f.id)) { b.folder = f.parent || null; await dbPut('books', b); }
+    for (const c of S.folders.filter(c => c.parent === f.id)) { c.parent = f.parent || null; await dbPut('folders', c); }
+    await dbDel('folders', f.id); S.folders = S.folders.filter(x => x.id !== f.id);
+  }
+  flash(`${label}を削除しました`); showUsage();
+  exitSel(false);
+};
 const fmtTime = t => { const d = new Date(t), n = new Date(), hm = `${d.getHours()}:${String(d.getMinutes()).padStart(2, '0')}`;
   return d.toDateString() === n.toDateString() ? `今日 ${hm}` : `${d.getMonth() + 1}/${d.getDate()} ${hm}`; };
 function histRow(h) {
   const b = S.books.find(x => x.id === h.book);
   const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
-  return `<li class="row" data-hist="${esc(h.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+  return `<li class="row${selCls('h:' + h.id)}" data-hist="${esc(h.id)}" data-k="${esc('h:' + h.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
     <div class="meta"><div class="nm">${esc(h.title)}</div><div class="sb"><span>${esc(b.title)}</span><span>${fmtTime(h.at)}</span></div></div>
-    <button class="more" data-mhist="${esc(h.id)}" aria-label="${esc(h.title)}の操作">${ico('more')}</button></li>`;
+    <button class="more" data-mhist="${esc(h.id)}" aria-label="${esc(h.title)}の操作">${ico('more')}</button><span class="ck" aria-hidden="true">${ico('check')}</span></li>`;
 }
 function favRow(f) {
   const b = S.books.find(x => x.id === f.book);
   const icon = b.icon ? `<img src="${esc(b.icon)}" alt="">` : `<span class="ch">${esc([...b.title][0] || '本')}</span>`;
-  return `<li class="row" data-fav="${esc(f.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
+  return `<li class="row${selCls('v:' + f.id)}" data-fav="${esc(f.id)}" data-k="${esc('v:' + f.id)}"><div class="ic book" style="--band:${bandColor(b.title)}">${icon}</div>
     <div class="meta"><div class="nm">${esc(f.title)}</div><div class="sb">${f.path ? `<span>${esc(b.title)}</span>` : '<span>本</span>'}<span>${fmtDate(f.added)}</span></div></div>
-    <button class="more" data-mfav="${esc(f.id)}" aria-label="${esc(f.title)}の操作">${ico('more')}</button></li>`;
+    <button class="more" data-mfav="${esc(f.id)}" aria-label="${esc(f.title)}の操作">${ico('more')}</button><span class="ck" aria-hidden="true">${ico('check')}</span></li>`;
 }
 function folderRow(f, showPath) {
   const n = countIn(f.id), subs = S.folders.filter(x => x.parent === f.id).length;
   const where = showPath ? `<span>${esc(['本棚', ...pathOf(f.parent).map(x => x.name)].join(' › '))}</span>` : '';
-  return `<li class="row" data-f="${esc(f.id)}"><div class="ic fold">${ico('folder')}</div>
+  return `<li class="row${selCls('f:' + f.id)}" data-f="${esc(f.id)}" data-k="${esc('f:' + f.id)}"><div class="ic fold">${ico('folder')}</div>
     <div class="meta"><div class="nm">${esc(f.name)}</div><div class="sb"><span>${n}冊</span>${subs ? `<span>フォルダ${subs}</span>` : ''}${where}</div></div>
-    <button class="more" data-mf="${esc(f.id)}" aria-label="${esc(f.name)}の操作">${ico('more')}</button></li>`;
+    <button class="more" data-mf="${esc(f.id)}" aria-label="${esc(f.name)}の操作">${ico('more')}</button><span class="ck" aria-hidden="true">${ico('check')}</span></li>`;
 }
 async function showUsage() {
   try { const e = await navigator.storage.estimate(); $('use').textContent = `使用 ${fmtSize(e.usage || 0)}`; } catch (e) {}
@@ -158,9 +218,11 @@ const confirmSheet = (title, text, label) => sheet(`<h2>${esc(title)}</h2><p>${e
   <div class="acts"><button class="btn" data-v="">やめる</button><button class="btn pri" data-v="ok" style="background:var(--shu);border-color:var(--shu)">${esc(label)}</button></div>`).then(v => v === 'ok');
 function toast(msg) { return sheet(`<h2>${esc(msg)}</h2><div class="acts"><button class="btn pri" data-v="ok">OK</button></div>`); }
 
-function pickFolder(title, exclude) {   // exclude: フォルダid（自分と子孫は選べない）
+function pickFolder(title, exclude) {   // exclude: フォルダid（またはその配列）。自分と子孫は選べない
   const bad = new Set();
-  if (exclude) { const walk = id => { bad.add(id); S.folders.filter(f => f.parent === id).forEach(f => walk(f.id)); }; walk(exclude); }
+  const ex = exclude ? [].concat(exclude) : [];
+  const mark = id => { bad.add(id); S.folders.filter(f => f.parent === id).forEach(f => mark(f.id)); };
+  ex.forEach(mark);
   const rows = [];
   const walk = (pid, d) => S.folders.filter(f => (f.parent || null) === pid).sort((a, b) => jaSort(a.name, b.name)).forEach(f => {
     rows.push(`<button class="opt" data-v="f:${esc(f.id)}" ${bad.has(f.id) ? 'disabled' : ''} style="padding-left:${20 + d * 22}px">${ico('folder')}${esc(f.name)}</button>`); walk(f.id, d + 1);
@@ -178,7 +240,17 @@ function pickFolder(title, exclude) {   // exclude: フォルダid（自分と�
 /* ---------- 本棚の操作 ---------- */
 $('crumb').addEventListener('click', e => { const b = e.target.closest('[data-go]'); if (b) setCur(b.dataset.go || null); });
 $('q').addEventListener('input', render);
+let lpT = 0, lpFired = false, lpXY = null;
+const lpAct = r => { if (lpFired) return; lpFired = true; if (navigator.vibrate) try { navigator.vibrate(15); } catch (er) {} SEL ? toggleSel(r.dataset.k) : enterSel(r.dataset.k); };
+$('list').addEventListener('pointerdown', () => { lpFired = false; });
+$('list').addEventListener('touchstart', e => { const r = e.target.closest('.row[data-k]'); clearTimeout(lpT); if (!r || e.target.closest('.more')) return; const t = e.touches[0]; lpXY = [t.clientX, t.clientY]; lpT = setTimeout(() => lpAct(r), 480); }, { passive: true });
+$('list').addEventListener('touchmove', e => { if (!lpXY) return; const t = e.touches[0]; if (Math.hypot(t.clientX - lpXY[0], t.clientY - lpXY[1]) > 10) clearTimeout(lpT); }, { passive: true });
+['touchend', 'touchcancel'].forEach(t => $('list').addEventListener(t, () => clearTimeout(lpT), { passive: true }));
+addEventListener('scroll', () => clearTimeout(lpT), { passive: true });
+$('list').addEventListener('contextmenu', e => { const r = e.target.closest('.row[data-k]'); if (!r) return; e.preventDefault(); clearTimeout(lpT); lpAct(r); });
 $('list').addEventListener('click', e => {
+  if (lpFired) { lpFired = false; return; }                // 長押しの指を離したときのタップは無視
+  if (SEL) { const r = e.target.closest('.row[data-k]'); if (r) toggleSel(r.dataset.k); return; }
   if (e.target.closest('[data-clear]')) return clearHist();
   const mh = e.target.closest('[data-mhist]');
   if (mh) return histMenu(mh.dataset.mhist);
@@ -375,6 +447,7 @@ function doBack(fromPop) {
 addEventListener('popstate', () => {
   if (skipPop > 0) { skipPop--; return; }
   if (sheetDone) { sheetDone(null); pushHist(1); return; }
+  if (SEL && $('reader').classList.contains('hide')) return exitSel(true);
   if (!$('reader').classList.contains('hide')) return doBack(true);
   if (libDepth > 0) {
     libDepth--;

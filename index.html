@@ -41,6 +41,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
  <symbol id="i-star" viewBox="0 0 24 24"><path d="M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
  <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/></symbol>
+ <symbol id="i-check" viewBox="0 0 24 24"><path d="M6 12.5l4 4 8-9"/></symbol>
  <symbol id="i-text" viewBox="0 0 24 24"><path d="M5 6h14M5 11h14M5 16h9"/></symbol>
 </svg>
 
@@ -50,6 +51,24 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 .head{padding:max(22px,calc(env(safe-area-inset-top) + 12px)) max(4vw,16px) 10px;display:flex;align-items:flex-end;gap:12px}
 .head h1{margin:0;font:700 32px/1.05 "Hiragino Mincho ProN","Noto Serif JP","Yu Mincho",serif;letter-spacing:.04em}
 .head .use{margin-left:auto;font-size:13px;color:var(--sub);white-space:nowrap}
+.crow{display:flex;align-items:center;gap:8px;padding-right:max(4vw,16px)}
+.crow .crumb{flex:1;padding-right:0}
+.selbtn{border:0;background:none;color:var(--ai);font-weight:600;height:40px;padding:0 4px;cursor:pointer;white-space:nowrap}
+.row{-webkit-user-select:none;user-select:none;-webkit-touch-callout:none}
+.ck{display:none;width:26px;height:26px;border-radius:50%;border:2px solid var(--line);place-items:center;flex:none;margin:0 9px}
+.ck svg{width:16px;height:16px;stroke-width:2.6;opacity:0}
+.sel .row[data-k] .more{display:none}
+.sel .row[data-k] .ck{display:grid}
+.sel .row.on{background:color-mix(in srgb,var(--ai) 10%,transparent)}
+.sel .row.on .ck{background:var(--aiF);border-color:var(--aiF);color:#fff}
+.sel .row.on .ck svg{opacity:1}
+.sel .row:not([data-k]){opacity:.4;pointer-events:none}
+.selbar{position:fixed;left:0;right:0;bottom:0;z-index:6;background:var(--bg);border-top:1px solid var(--line);padding:8px 12px calc(10px + env(safe-area-inset-bottom));display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.selbar .n{flex:1 1 100%;font-size:14px;font-weight:600;display:flex;justify-content:space-between;align-items:center}
+.selbar .n button{border:0;background:none;color:var(--ai);font-weight:600;height:36px;cursor:pointer}
+.selbar .btn{flex:1;justify-content:center;height:46px}
+.selbar .btn:disabled{opacity:.4}
+.selbar .btn.dg{color:var(--shu)}
 .crumb{display:flex;flex-wrap:wrap;gap:2px 4px;align-items:center;padding:0 max(4vw,16px);font-size:15px;color:var(--sub);min-height:28px}
 .crumb button{border:0;background:none;padding:4px 2px;color:var(--ai);cursor:pointer}
 .crumb b{color:var(--ink);font-weight:600}
@@ -84,7 +103,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
 </style>
 <main id="lib">
   <div class="head"><h1>書庫</h1><span class="use" id="use"></span></div>
-  <nav class="crumb" id="crumb"></nav>
+  <div class="crow"><nav class="crumb" id="crumb"></nav><button class="selbtn" id="selTop">選択</button></div>
   <label class="find"><svg class="i"><use href="#i-search"/></svg><input id="q" type="search" placeholder="すべてのフォルダから本を探す" autocomplete="off"></label>
   <ul class="list" id="list"></ul>
   <p class="note" id="note"></p>
@@ -93,6 +112,13 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.8;stro
   <button class="btn" id="newFolder"><svg class="i"><use href="#i-fplus"/></svg>フォルダ</button>
   <button class="btn pri" id="addZim"><svg class="i"><use href="#i-plus"/></svg>ZIMを追加</button>
   <input type="file" id="file" multiple class="hide">
+</div>
+
+<div class="selbar hide" id="selbar">
+  <div class="n"><span id="selN"></span><button id="selAll">すべて選択</button></div>
+  <button class="btn pri" id="selMove"><svg class="i"><use href="#i-folder"/></svg>移動</button>
+  <button class="btn dg" id="selDel"><svg class="i"><use href="#i-x"/></svg>削除</button>
+  <button class="btn" id="selDone">完了</button>
 </div>
 
 <!-- ===== 読書画面 ===== -->
