@@ -48,20 +48,18 @@ try { const c = localStorage.getItem('shoko-cur'); if (c) S.cur = c; } catch (e)
 async function load() {
   [S.folders, S.books, S.favs, S.hist] = await Promise.all([dbAll('folders'), dbAll('books'), dbAll('favs').catch(() => []), dbAll('hist').catch(() => [])]);
   if (S.cur && !SPECIAL[S.cur] && !folderOf(S.cur)) S.cur = null;
-  libDepth = depthOf(S.cur); pushHist(libDepth);   // 開いたときのフォルダの深さぶん、端末の「戻る」用の印を置く
   render();
 }
 /* 端末の「戻る」（Androidの戻るボタン・ジェスチャー）に合わせるための履歴 */
 const HIST = (() => { try { return window.top === window; } catch (e) { return false; } })();
-let skipPop = 0, libDepth = 0;
+/* 「戻れる先」があるあいだ、ブラウザの履歴に印を1つだけ置いておき、戻るが押されたらアプリの中で1段戻す */
+let armed = false;
+const canBack = () => !!(sheetDone || SEL || !$('reader').classList.contains('hide') || S.cur || $('q').value.trim());
+function arm() { if (!HIST || armed || !canBack()) return; try { history.pushState({ zs: 1 }, ''); armed = true; } catch (e) {} }
 const depthOf = id => SPECIAL[id] ? 1 : pathOf(id).length;
-function pushHist(n) { if (!HIST) return; for (let i = 0; i < n; i++) try { history.pushState({ zs: 1 }, ''); } catch (e) {} }
-function popHist(n) { if (!HIST || n <= 0) return; skipPop++; try { history.go(-n); } catch (e) { skipPop--; } }
 function setCur(id, fromPop) {
-  if (SEL) { SEL = null; popHist(1); }
+  if (SEL) SEL = null;
   const d = depthOf(id);
-  if (!fromPop) { if (d > libDepth) pushHist(d - libDepth); else popHist(libDepth - d); }
-  libDepth = d;
   S.cur = id; try { localStorage.setItem('shoko-cur', id || ''); } catch (e) {} $('q').value = ''; render(); scrollTo(0, 0);
 }
 
@@ -115,6 +113,7 @@ function render() {
   $('selTop').classList.toggle('hide', !!SEL || !keys.length);
   $('dock').classList.toggle('hide', !!SEL || (!!SPECIAL[S.cur] && !q));
   $('selbar').classList.toggle('hide', !SEL);
+  arm();
   if (SEL) {
     const n = SEL.size, sp = !q && SPECIAL[S.cur];
     $('selN').textContent = n ? `${n}件を選択中` : '選んでください';
@@ -128,8 +127,8 @@ function render() {
 let SEL = null;
 const selCls = k => SEL && SEL.has(k) ? ' on' : '';
 const visKeys = () => [...$('list').querySelectorAll('.row[data-k]')].map(r => r.dataset.k);
-function enterSel(k) { if (!SEL) { SEL = new Set(); pushHist(1); } if (k) SEL.add(k); render(); }
-function exitSel(fromPop) { if (!SEL) return; SEL = null; if (!fromPop) popHist(1); render(); }
+function enterSel(k) { if (!SEL) SEL = new Set(); if (k) SEL.add(k); render(); }
+function exitSel() { if (!SEL) return; SEL = null; render(); }
 function toggleSel(k) { SEL.has(k) ? SEL.delete(k) : SEL.add(k); render(); }
 $('selTop').onclick = () => enterSel();
 $('selDone').onclick = () => exitSel(false);
@@ -200,7 +199,7 @@ async function showUsage() {
 /* ---------- シート ---------- */
 let sheetDone = null;
 function sheet(html, onOpen) {
-  $('sheet').innerHTML = html; $('veil').classList.remove('hide');
+  $('sheet').innerHTML = html; $('veil').classList.remove('hide'); arm();
   return new Promise(res => { sheetDone = v => { $('veil').classList.add('hide'); sheetDone = null; res(v); }; if (onOpen) onOpen($('sheet')); });
 }
 $('veil').addEventListener('click', e => { if (e.target === $('veil') && sheetDone) sheetDone(null); });
@@ -382,7 +381,14 @@ $('file').onchange = async e => {
 
 /* ---------- 読書画面 ---------- */
 const R = { book: null, zim: null, urls: new Map(), hist: [], cur: null, token: 0 };
-const frame = $('frame');
+let frame = $('frame');
+/* ページを切り替えるたびに枠を作り直す（ブラウザの履歴が増えて、端末の「戻る」と食い違わないように） */
+function setFrame(html) {
+  const nf = frame.cloneNode(false);
+  nf.addEventListener('load', hook);
+  nf.srcdoc = html;
+  frame.replaceWith(nf); frame = nf;
+}
 const ZB = 'https://zim.invalid/';
 const encPath = p => p.split('/').map(encodeURIComponent).join('/');
 function resolveRef(ref, base) {
@@ -415,13 +421,15 @@ async function openBook(id, opt) {
   try { R.zim = await Zim.open(blob); } catch (e) { return toast('開けませんでした：' + e.message); }
   R.book = b; R.hist = []; R.urls.forEach(p => p.then(u => u && URL.revokeObjectURL(u))); R.urls.clear();
   $('rTitle').textContent = b.title;
-  if ($('reader').classList.contains('hide')) { pushHist(1); R.armed = HIST; }
-  $('reader').classList.remove('hide'); document.body.style.overflow = 'hidden';
+  $('reader').classList.remove('hide'); document.body.style.overflow = 'hidden'; arm();
   let start = null, y = 0;
   if (at) { start = at.path; y = at.y || 0; }
   else if (!fromTop && b.last) { start = b.last; y = b.lastY || 0; }
-  if (!start) { const m = await R.zim.main(); start = m ? m.path : null; y = 0; }
+  const m = await R.zim.main().catch(() => null);
+  if (!start) { start = m ? m.path : null; y = 0; }
   if (!start) return toast('表紙のページが見つかりませんでした。');
+  const se = await R.zim.get(start).catch(() => null);
+  if (m && se && se.path !== m.path) R.hist = [{ path: m.path, hash: '', y: 0 }];   // 戻るで、まず本のトップ（表紙・目次）へ
   go(start, '', 'open', y);
 }
 function saveY() {
@@ -433,27 +441,45 @@ function saveY() {
 }
 function closeBook(fromPop) {
   saveY();
-  if (!fromPop && R.armed) popHist(1);
-  R.armed = false;
   $('reader').classList.add('hide'); document.body.style.overflow = '';
-  frame.srcdoc = '<!DOCTYPE html><title></title>'; R.zim = null; R.cur = null; render();
+  setFrame('<!DOCTYPE html><title></title>'); R.zim = null; R.cur = null; render();
 }
 function doBack(fromPop) {
+  const fq = R.cur && R.cur.fromFind;                       // 「タイトルで探す」から来たページなら、検索結果に戻る
   const h = R.hist.pop();
   if (!h) return closeBook(fromPop);                       // 元のページがなければ本棚へ
-  if (fromPop) pushHist(1);                                 // 端末の「戻る」用の印を置き直す
-  go(h.path, '', 'back', h.y);                              // 前のページの、読んでいた位置へ
+  R.backSnap = h.snap;
+  go(h.path, '', 'back', h.y).then(() => { if (fq != null) openFind(fq); });   // 前のページの、読んでいた位置へ
+}
+/* ページを離れるときに、検索欄の文字や、スクリプトが書き足した検索結果などを覚えておく */
+function snapPage() {
+  let doc; try { doc = frame.contentDocument; } catch (e) { return null; }
+  if (!doc || !doc.body) return null;
+  const vals = [...doc.querySelectorAll('input,textarea,select')].map((el, i) => [el.id || el.name || 'i' + i, el.type === 'checkbox' || el.type === 'radio' ? el.checked : el.value]).filter(v => v[1] !== '' && v[1] !== false);
+  const fill = [], orig = R.orig || new Map();
+  for (const el of doc.querySelectorAll('[id]')) {
+    if (/^(P|H[1-6]|LI|SECTION|ARTICLE|BLOCKQUOTE)$/.test(el.tagName)) continue;
+    const n = el.innerHTML.length;
+    if (n && n < 400000 && orig.has(el.id) && orig.get(el.id) !== n) fill.push([el.id, el.innerHTML]);
+  }
+  return vals.length || fill.length ? { vals, fill } : null;
+}
+function restorePage(w, doc, sn) {
+  [...doc.querySelectorAll('input,textarea,select')].forEach((el, i) => {
+    const v = sn.vals.find(x => x[0] === (el.id || el.name || 'i' + i)); if (!v) return;
+    if (el.type === 'checkbox' || el.type === 'radio') el.checked = v[1]; else el.value = v[1];
+    ['input', 'change'].forEach(t => el.dispatchEvent(new w.Event(t, { bubbles: true })));
+  });
+  setTimeout(() => sn.fill.forEach(([id, html]) => { const el = doc.getElementById(id); if (el && !el.innerHTML.trim()) el.innerHTML = html; }), 200);
 }
 addEventListener('popstate', () => {
-  if (skipPop > 0) { skipPop--; return; }
-  if (sheetDone) { sheetDone(null); pushHist(1); return; }
-  if (SEL && $('reader').classList.contains('hide')) return exitSel(true);
-  if (!$('reader').classList.contains('hide')) return doBack(true);
-  if (libDepth > 0) {
-    libDepth--;
-    const tgt = SPECIAL[S.cur] ? null : (pathOf(S.cur)[libDepth - 1] || { id: null }).id;
-    setCur(tgt, true);
-  }
+  armed = false;
+  if (sheetDone) sheetDone(null);
+  else if (SEL && $('reader').classList.contains('hide')) exitSel();
+  else if (!$('reader').classList.contains('hide')) doBack(true);
+  else if ($('q').value.trim()) { $('q').value = ''; render(); }
+  else if (S.cur) setCur(SPECIAL[S.cur] ? null : (folderOf(S.cur) || {}).parent || null, true);
+  arm();
 });
 async function go(path, hash, push, y) {
   const tok = ++R.token;
@@ -466,10 +492,13 @@ async function go(path, hash, push, y) {
     const html = await R.zim.text(e);
     const doc = await buildDoc(html, e.path, hash);
     if (tok !== R.token) return;
-    if (push === true && R.cur) { let cy = 0; try { cy = frame.contentWindow.scrollY; } catch (er) {} R.hist.push({ ...R.cur, y: cy }); }
-    R.cur = { path: e.path, hash };
+    if (push === true && R.cur) { let cy = 0; try { cy = frame.contentWindow.scrollY; } catch (er) {} R.hist.push({ ...R.cur, y: cy, snap: snapPage() }); }
+    R.cur = { path: e.path, hash, fromFind: R.nextFind != null ? R.nextFind : null };
+    R.nextFind = null;
+    R.pendingSnap = push === 'back' ? R.backSnap || null : null; R.backSnap = null;
+    R.nextOrig = R.builtOrig;
     R.pendingY = y > 0 ? y : null;
-    frame.srcdoc = doc;
+    setFrame(doc);
     $('rBack').setAttribute('aria-label', R.hist.length ? '前のページへ戻る' : '本棚へ戻る');
     R.book.last = e.path; R.book.lastY = R.pendingY || 0; R.book.lastAt = Date.now(); dbPut('books', R.book).catch(() => {});
     setStar();
@@ -505,8 +534,9 @@ async function buildDoc(html, base, hash) {
   const fc = fontCSS();
   if (fc) { const st = d.createElement('style'); st.textContent = fc; (d.head || d.documentElement).appendChild(st); }
   const pre = d.createElement('script');
-  pre.textContent = hash ? `try{location.hash=${JSON.stringify(encodeURIComponent(hash))}}catch(e){}` : '';
+  pre.textContent = hash ? `try{location.replace(location.href.split('#')[0]+'#'+${JSON.stringify(encodeURIComponent(hash))})}catch(e){}` : '';
   (d.head || d.documentElement).prepend(pre);
+  R.builtOrig = new Map([...d.querySelectorAll('[id]')].map(el => [el.id, el.innerHTML.length]));
   return '<!DOCTYPE html>' + d.documentElement.outerHTML;
 }
 function hook() {
@@ -517,6 +547,8 @@ function hook() {
   $('load').classList.add('hide'); R.loading = false;
   const t = doc.title; if (t) $('rTitle').textContent = t;
   if (R.cur) noteHist(R.cur.path, t, R.pendingY != null ? R.pendingY : 0);
+  R.orig = R.nextOrig || new Map();
+  if (R.pendingSnap) { const sn = R.pendingSnap; R.pendingSnap = null; setTimeout(() => { try { restorePage(w, doc, sn); } catch (e) {} }, 30); }
   if (R.pendingY != null) {                                   // 戻ったときに、読んでいた位置へ（画像の読み込みなどで崩れても直す）
     const y = R.pendingY; R.pendingY = null; let stop = false;
     const cancel = () => { stop = true; };
@@ -533,7 +565,7 @@ function hook() {
     if (/^(mailto|tel|javascript):/i.test(raw)) return;
     if (/^https?:/i.test(raw)) return;                 // 外部リンクは新しいタブで
     e.preventDefault();
-    if (raw[0] === '#') { const id = decodeURIComponent(raw.slice(1)); const el = doc.getElementById(id) || doc.getElementsByName(id)[0]; try { w.location.hash = encodeURIComponent(id); } catch (er) { if (el) el.scrollIntoView({ block: 'start' }); } R.cur.hash = id; return; }
+    if (raw[0] === '#') { const id = decodeURIComponent(raw.slice(1)); const el = doc.getElementById(id) || doc.getElementsByName(id)[0]; try { w.location.replace(w.location.href.split('#')[0] + '#' + encodeURIComponent(id)); } catch (er) { if (el) el.scrollIntoView({ block: 'start' }); } R.cur.hash = id; return; }
     const r = resolveRef(raw, R.cur.path);
     if (r && r.path) go(r.path, r.hash, true);
   });
@@ -563,7 +595,8 @@ $('rStar').onclick = async () => {
   setStar();
 };
 $('rHome').onclick = async () => { const m = await R.zim.main(); if (m) go(m.path, '', true); };
-$('rFind').onclick = async () => {
+$('rFind').onclick = () => openFind('');
+async function openFind(q0) {
   const hasSearch = await R.zim.get(R.zim.contentNs + '/search').catch(() => null);
   sheet(`<h2>タイトルで探す</h2><input class="field" id="tq" type="search" placeholder="ページ名のはじめの文字" autocomplete="off">
     ${hasSearch && /html/.test(hasSearch.mime) ? `<button class="opt" data-v="${esc('p:' + hasSearch.path)}">${ico('text')}この本の「本文検索」ページを開く</button>` : ''}
@@ -575,13 +608,14 @@ $('rFind').onclick = async () => {
       if (my !== tok) return;
       s.querySelector('#tr').innerHTML = r.length ? r.map(x => `<li><button class="opt" data-v="${esc('p:' + x.path)}">${esc(x.title)}</button></li>`).join('') : '<li><p>見つかりませんでした。</p></li>';
     }, 220); };
-    setTimeout(() => i.focus(), 60);
+    if (q0) { i.value = q0; i.oninput(); } else setTimeout(() => i.focus(), 60);
   }).then(v => {
-    if (v && v.startsWith('p:')) go(v.slice(2), '', true);
+    const q = (($('sheet').querySelector('#tq') || {}).value || '').trim();
+    if (v && v.startsWith('p:')) { R.nextFind = q ? q : (v.slice(2) === (hasSearch && hasSearch.path) ? null : ''); go(v.slice(2), '', true); }
     if (v && v.startsWith('f:')) { const f = S.favs.find(x => x.id === v.slice(2)); if (f) go(f.path, '', true, f.y || 0); }
     if (v && v.startsWith('h:')) { const h = S.hist.find(x => x.id === v.slice(2)); if (h) go(h.path, '', true, h.y || 0); }
   });
-};
+}
 function bookFavs() {
   const fv = S.favs.filter(f => R.book && f.book === R.book.id && f.path).sort((a, b) => b.added - a.added);
   const hv = S.hist.filter(h => R.book && h.book === R.book.id && !(R.cur && h.path === R.cur.path)).sort((a, b) => b.at - a.at).slice(0, 8);

@@ -1,5 +1,5 @@
 /* ZIM書庫：アプリ本体をスマホに保存し、オフラインでも起動できるようにする */
-const V = 'zim-shoko-v5', FONTC = 'zim-shoko-fonts';
+const V = 'zim-shoko-v6', FONTC = 'zim-shoko-fonts';
 const FILES = ['./', './index.html', './app.js', './zim.js', './lib/fzstd.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(V).then(c => c.addAll(FILES)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', e => { e.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== V && k !== FONTC).map(k => caches.delete(k)))).then(() => self.clients.claim())); });
